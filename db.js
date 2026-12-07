@@ -42,6 +42,8 @@ async function init() {
       amount BIGINT NOT NULL, why TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now());
   `);
   // a server that stopped mid-battle: those battles are over (a draw), every surviving machine is free again
+  for (const r of (await q(`SELECT u.username, m.battle, count(*) n FROM machines m JOIN users u ON u.id = m.user_id WHERE m.battle IS NOT NULL GROUP BY 1, 2`)).rows)
+    console.log('admin show: freed from battle', r.battle, r.username, r.n, 'machines');
   await q(`UPDATE machines SET battle = NULL WHERE battle IS NOT NULL`);
   await q(`CREATE TABLE IF NOT EXISTS admin_done (key TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now())`);
   // one-off admin task: ADMIN_REFUND="name1,name2@tag" takes away all machines of those players and gives back their
@@ -64,6 +66,21 @@ async function init() {
         console.log('admin refund:', u.username, ms.length, 'machines,', sum);
       });
     }
+  }
+  // read-only admin look: ADMIN_SHOW="name1,name2" prints each player's money, machines and recent ledger to the log
+  for (const name of String(process.env.ADMIN_SHOW || '').split(',').map(x => x.trim()).filter(Boolean)) {
+    const u = await userId(name);
+    if (!u) { console.log('admin show: no player', name); continue; }
+    const us = (await q('SELECT balance, loan FROM users WHERE id = $1', [u.id])).rows[0];
+    const ms = (await q('SELECT id, kind, battle, shared FROM machines WHERE user_id = $1 ORDER BY id', [u.id])).rows;
+    const bs = (await q('SELECT kind, count(*) n FROM buildings WHERE user_id = $1 GROUP BY kind', [u.id])).rows;
+    const ls = (await q('SELECT map, jsonb_array_length(items) n FROM layouts WHERE user_id = $1', [u.id])).rows;
+    const lg = (await q('SELECT amount, why, at FROM ledger WHERE user_id = $1 ORDER BY id DESC LIMIT 25', [u.id])).rows;
+    console.log('admin show:', u.username, 'balance', us.balance, 'loan', us.loan);
+    console.log('admin show machines:', ms.length, ms.map(m => m.id + ':' + m.kind + (m.battle ? '[' + m.battle + ']' : '')).join(' '));
+    console.log('admin show buildings:', bs.map(b => b.kind + '×' + b.n).join(' '));
+    console.log('admin show layouts:', ls.map(l => l.map + ':' + l.n).join(' '));
+    for (const l of lg) console.log('admin show ledger:', l.at.toISOString(), l.amount, l.why);
   }
 }
 
