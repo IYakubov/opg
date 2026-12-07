@@ -180,7 +180,8 @@ export function initAccount(G) {
   // ── base builder panel (the 3D view is the game's) ──
   const bui = el(`<div id="builderUI"><h3>Моя база</h3>
     <div class="maps2" id="bMaps"></div>
-    <div class="tip">Ставьте купленные постройки на свою половину карты. ПКМ — двигать карту, колесо — масштаб. <b>Клик по постройке или машине</b> — круговое меню: переместить, повернуть на 90° влево/вправо, на 180°, убрать. <b>Esc</b> — отменить. Площадка выравнивается; слишком крутые склоны и вода не годятся. Синяя база — зеркальная копия, поэтому место проверяется на обеих сторонах.</div>
+    <div class="maps2" id="bSide"><button class="btn ghost on" data-s="0">◀ Левая сторона</button><button class="btn ghost" data-s="1">Правая сторона ▶</button></div>
+    <div class="tip">Ставьте купленные постройки на свою половину карты. ПКМ — двигать карту, колесо — масштаб. <b>Клик по постройке или машине</b> — круговое меню: переместить, повернуть на 90° влево/вправо, на 180°, убрать. <b>Esc</b> — отменить. Площадка выравнивается; слишком крутые склоны и вода не годятся. Вы играете то слева, то справа — в зависимости от команды. База одна: справа она стоит зеркально. Поэтому место проверяется на обеих сторонах, а кнопки ниже показывают, как база выглядит слева и справа.</div>
     <label>Постройки — не размещены</label><div class="pal" id="bPal"></div>
     <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
     <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
@@ -209,6 +210,7 @@ export function initAccount(G) {
       const it = b.hold || b.sel;
       $('bBad').textContent = it && it.bad ? 'Нельзя: ' + it.bad : b.items.some(i => i.bad) ? 'Есть постройки на плохом месте — переставьте их' : '';
       const cnt = k => b.items.filter(i => i.k === k).length;
+      $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', +x.dataset.s === (b.side || 0)));
       const jets = prof.machines.filter(m => m.kind === 'jet').length, helis = prof.machines.filter(m => m.kind === 'heli').length, b2 = prof.machines.filter(m => m.kind === 'b2').length;
       const nm = b.items.filter(i => i.mid).length;
       $('bInfo').innerHTML = (nm ? `Расставлено техники: ${nm}. ` : 'Техника не расставлена — в бой пойдёт вся, на стандартных местах. ') + `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
@@ -222,6 +224,7 @@ export function initAccount(G) {
   const norm = list => JSON.stringify(list.map(it => (it.mid ? 'm' + it.mid : 'b' + it.id) + ':' + it.x + ',' + it.z + ',' + it.r).sort());
   const dirty = () => norm(B.items()) !== norm(prof.layouts[bMap] || []);
   $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; B.open(bMap, prof, bui_api); };
+  $('bSide').querySelectorAll('button').forEach(b => b.onclick = () => { $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); B.side(+b.dataset.s); });
   $('bRot').onclick = () => B.rotate();
   $('bDel').onclick = () => B.remove();
   $('bSave').onclick = async () => { if (B.hasBad()) return bui_api.say('Сначала переставьте то, что отмечено красным'); const r = await call('layoutSave', { map: bMap, items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };

@@ -7927,7 +7927,8 @@ if (MOBILE) {
 // A spot is good when it is on his side, out of the water, on ground that is not too uneven (the site gets levelled)
 // and clear of the fixed base buildings and of his other buildings. It must be good on the other side of the map
 // too (where the base stands when he plays blue), so a layout always fits.
-var builder = null;
+var builder = null, builderSide = 0;
+const bSx = () => (builder && builder.side ? -1 : 1);                    // layouts are kept in the left side's frame
 const B_DY = { runway: 18, b2hangar: 12, repair: 12, stand: 10, helipad: 10, sam: 14, mg: 14 };   // allowed height range of the ground, m
 const B_COL = { ship: 0x3f5f74, tank: 0x6f7d40, jeep: 0xb8933a, l9: 0x3d4a52, moto: 0x6f7d40, harley: 0x222222, drone: 0x4b5a3c, runway: 0x6d7275, stand: 0x8a8f72, b2hangar: 0x9aa3a8, helipad: 0xd9b02a, repair: 0x7fa6c9, sam: 0xa9b86a, mg: 0xc97f5a };
 function bldSiteOk(b, items) {
@@ -7948,10 +7949,10 @@ function bldSiteOk(b, items) {
 }
 function openBuilder(map, prof, ui) {
   const kindOf = it => it.mid ? (prof.machines.find(m => m.id === it.mid) || {}).kind : (prof.buildings.find(b => b.id === it.id) || {}).kind;
-  builder = { map, prof, ui, items: (prof.layouts[map] || []).map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
+  builder = { map, prof, ui, side: (builder && builder.side) || builderSide, items: (prof.layouts[map] || []).map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
   BLD = [[], []]; applyMap(map); buildWorld(4242); worldSeed = null;
   scene.add(builder.ghosts);
-  cmd.tx = cmd.x = -1180; cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
+  cmd.tx = cmd.x = (builder.side ? 1180 : -1180); cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
   for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
   builderGhosts(); ui.render(builder);
 }
@@ -8011,20 +8012,35 @@ function previewMachine(kind) {
 // each item: its model, plus a footprint on the ground (white = selected, red = a bad spot)
 function builderGhosts() {
   const G = builder.ghosts, list = builder.hold ? [...builder.items, builder.hold] : builder.items;
-  for (const o of [...G.children]) if (!list.some(it => it.obj === o || it.foot === o)) G.remove(o);
   for (const it of list) {
     if (!it.obj || it.objK !== it.k) { it.obj = it.mid ? previewMachine(it.k) : previewBuilding(it.k); it.objK = it.k; it.obj.traverse(o => { o.castShadow = true; }); G.add(it.obj); }
     if (!it.foot) { it.foot = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false })); it.foot.rotation.x = -Math.PI / 2; G.add(it.foot); }
-    const [hx, hz] = ECON.ext(it.k, it.r), y = it.k === 'ship' ? 0 : Math.max(H(it.x, it.z), 0);
+    const sx = bSx(), wx = it.x * sx, yaw = sx * it.r * Math.PI / 2;
+    const [hx, hz] = ECON.ext(it.k, it.r), y = it.k === 'ship' ? 0 : Math.max(H(wx, it.z), 0);
     const ship = it.k === 'ship', machine = !!it.mid;
-    it.obj.position.set(it.x, ship ? 0 : y + (machine ? (ECON.CATALOG[it.k].type === 'tank' ? 0 : 0.35) : 0.05), it.z);
-    it.obj.rotation.set(0, it.r * Math.PI / 2, 0);
+    it.obj.position.set(wx, ship ? 0 : y + (machine ? (ECON.CATALOG[it.k].type === 'tank' ? 0 : 0.35) : 0.05), it.z);
+    it.obj.rotation.set(0, yaw, 0);
     const sel = it === builder.sel || it === builder.hold;
     it.foot.visible = sel || !!it.bad;
-    it.foot.scale.set(hx * 2 + 2, hz * 2 + 2, 1); it.foot.position.set(it.x, (ship ? 0 : y) + 0.4, it.z);
+    it.foot.scale.set(hx * 2 + 2, hz * 2 + 2, 1); it.foot.position.set(wx, (ship ? 0 : y) + 0.4, it.z);
     it.foot.material.color.setHex(it.bad ? 0xff3a2a : 0xffffff); it.foot.material.opacity = it.bad ? 0.45 : 0.22;
     it.obj.traverse(o => { if (o.isMesh && o.material) { o.material.transparent = it === builder.hold; o.material.opacity = it === builder.hold ? 0.75 : 1; } });
   }
+  // the aircraft the player owns, parked on their spots in order (the ones without a spot are listed in the panel)
+  const own = k => builder.prof.machines.filter(m => m.kind === k).length;
+  const hasRunway = list.some(i => i.k === 'runway');
+  for (const [spot, kind] of [['stand', 'jet'], ['helipad', 'heli'], ['b2hangar', 'b2']]) {
+    const n = kind === 'heli' || hasRunway ? own(kind) : 0;
+    list.filter(i => i.k === spot).forEach((it, i) => {
+      if (i < n) {
+        if (!it.air) { it.air = previewMachine(kind); G.add(it.air); }
+        if (!G.children.includes(it.air)) G.add(it.air);
+        const sx = bSx(), wx = it.x * sx;
+        it.air.position.set(wx, Math.max(H(wx, it.z), 0) + 1.95, it.z); it.air.rotation.set(0, sx * it.r * Math.PI / 2, 0);
+      } else if (it.air) { G.remove(it.air); it.air = null; }
+    });
+  }
+  for (const o of [...G.children]) if (!list.some(it => it.obj === o || it.foot === o || it.air === o)) G.remove(o);
 }
 function builderFrame(dt) {
   const s = cmd.h * 1.1 * dt;
@@ -8032,7 +8048,7 @@ function builderFrame(dt) {
   if (keys.KeyS || keys.ArrowDown) cmd.tz += s;
   if (keys.KeyA || keys.ArrowLeft) cmd.tx -= s;
   if (keys.KeyD || keys.ArrowRight) cmd.tx += s;
-  cmd.tx = Math.max(-MAP_X, Math.min(-300, cmd.tx)); cmd.tz = Math.max(-MAP_Z, Math.min(MAP_Z, cmd.tz));
+  cmd.tx = builder.side ? Math.max(300, Math.min(MAP_X, cmd.tx)) : Math.max(-MAP_X, Math.min(-300, cmd.tx)); cmd.tz = Math.max(-MAP_Z, Math.min(MAP_Z, cmd.tz));
   const k = 1 - Math.exp(-dt * 6);
   cmd.x += (cmd.tx - cmd.x) * k; cmd.z += (cmd.tz - cmd.z) * k; cmd.h += (cmd.th - cmd.h) * k;
   const gy = Math.max(0, H(cmd.x, cmd.z));
@@ -8047,7 +8063,7 @@ function builderMove(e) {
   if (cmdDrag) { const k = cmd.h / innerHeight * 1.2; cmd.tx -= (e.clientX - cmdDrag.x) * k; cmd.tz -= (e.clientY - cmdDrag.y) * k; cmdDrag = { x: e.clientX, y: e.clientY }; return; }
   const it = builder.hold; if (!it) return;
   const g = groundUnderMouse(); if (!g) return;
-  const nx = snap(g.x), nz = snap(g.z); if (nx === it.x && nz === it.z) return;
+  const nx = snap(g.x * bSx()), nz = snap(g.z); if (nx === it.x && nz === it.z) return;
   it.x = nx; it.z = nz; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder);
 }
 function builderDown(e) {
@@ -8060,7 +8076,7 @@ function builderDown(e) {
     if (it.bad) { builder.ui.say('Здесь нельзя: ' + it.bad); return; }
     delete it.from; builder.items.push(it); builder.hold = null; builder.sel = it; builder.dirty = true;
   } else {                                              // an item under the cursor: the round menu
-    const hit = builder.items.find(it => { const [hx, hz] = ECON.ext(it.k, it.r); return Math.abs(g.x - it.x) < hx + 1 && Math.abs(g.z - it.z) < hz + 1; });
+    const gx = g.x * bSx(), hit = builder.items.find(it => { const [hx, hz] = ECON.ext(it.k, it.r); return Math.abs(gx - it.x) < hx + 1 && Math.abs(g.z - it.z) < hz + 1; });
     builder.sel = hit || null;
     if (hit) pieOpen(e.clientX, e.clientY, hit);
   }
@@ -8095,7 +8111,7 @@ pie.querySelectorAll('button').forEach(b => b.onclick = () => {
   const a = b.dataset.a;
   if (a === 'move') { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; builder.sel = it; }
   else if (a === 'del') { builder.items = builder.items.filter(o => o !== it); builder.sel = null; if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); }
-  else { it.r = (it.r + (a === 'left' ? 1 : a === 'right' ? 3 : 2)) & 3; }
+  else { const l = (a === 'left') !== !!builder.side; it.r = (it.r + (a === 'flip' ? 2 : l ? 1 : 3)) & 3; }
   builder.dirty = true;
   for (const o of builder.items) o.bad = bldSiteOk(o, builder.items);
   if (builder.hold) builder.hold.bad = bldSiteOk(builder.hold, builder.items);
@@ -8105,11 +8121,12 @@ pie.querySelectorAll('button').forEach(b => b.onclick = () => {
   pieClose();
 });
 const builderApi = {
-  take(id, kind, machine) { if (builder.hold) builderApi.cancel(); const g = groundUnderMouse() || { x: cmd.x, z: cmd.z }; builder.hold = { ...(machine ? { mid: id } : { id }), k: kind, x: snap(g.x), z: snap(g.z), r: 0 }; builder.hold.bad = bldSiteOk(builder.hold, builder.items); builderGhosts(); builder.ui.render(builder); },
+  take(id, kind, machine) { if (builder.hold) builderApi.cancel(); const g = groundUnderMouse() || { x: cmd.x, z: cmd.z }; builder.hold = { ...(machine ? { mid: id } : { id }), k: kind, x: snap(g.x * bSx()), z: snap(g.z), r: 0 }; builder.hold.bad = bldSiteOk(builder.hold, builder.items); builderGhosts(); builder.ui.render(builder); },
   rotate() { const it = builder.hold || builder.sel; if (!it) return; if (builder.sel && !builder.hold) { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; } it.r = (it.r + 1) & 3; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder); },
   remove() { const it = builder.hold || builder.sel; if (!it) return; pieClose(); if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
   cancel() { const it = builder.hold; if (!it) return; builder.hold = null; if (it.from) { Object.assign(it, it.from); delete it.from; builder.items.push(it); it.bad = bldSiteOk(it, builder.items); } builderGhosts(); builder.ui.render(builder); },
   items: () => builder.items.map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
+  side(s) { builderSide = s ? 1 : 0; if (!builder) return; builder.side = builderSide; cmd.tx = cmd.x = builderSide ? 1180 : -1180; builderGhosts(); builder.ui.render(builder); },
   open: openBuilder, close: closeBuilder, active: () => !!builder, hasBad: () => !!builder && (builder.items.some(i => i.bad) || !!builder.hold),
 };
 canvas.addEventListener('mousedown', e => { if (builder) { e.stopImmediatePropagation(); builderDown(e); } }, true);
