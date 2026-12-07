@@ -157,7 +157,7 @@ export function initAccount(G) {
     } else {
       const ms = [...prof.machines].sort((a, b) => MACHINE_ORDER.indexOf(a.kind) - MACHINE_ORDER.indexOf(b.kind));
       const bs = [...prof.buildings].sort((a, b) => BUILD_ORDER.indexOf(a.kind) - BUILD_ORDER.indexOf(b.kind));
-      const placedOn = id => Object.entries(prof.layouts).filter(([, items]) => items.some(it => it.id === id)).length;
+      const placedOn = id => Object.entries(prof.layouts).filter(([, items]) => items.some(it => it.id === id)).length;   // of 6 setups (3 maps × 2 sides)
       body.innerHTML = `<label>Техника (${ms.length})</label><div class="items" style="margin-top:8px">${ms.map(m => `<div class="item">
           <img class="ic" src="thumbs/${m.kind}.webp?v=1" alt="" loading="lazy"><div class="nm">${E.CATALOG[m.kind].name} <small style="color:var(--dim);font-weight:400">#${m.id}</small></div>
           <div class="ds">${m.battle ? '<span style="color:var(--acc)">● сейчас в бою</span>' : 'в ангаре'}</div>
@@ -165,7 +165,7 @@ export function initAccount(G) {
           <div class="row2"><button class="btn ghost" data-sellm="${m.id}">Продать ${fmt(E.CATALOG[m.kind].price * E.SELL_RATE)}</button></div></div>`).join('') || '<div class="hg" style="grid-column:1/-1">Пусто — купите технику во вкладке «Техника»</div>'}</div>
         <div style="height:16px"></div><label>Постройки (${bs.length})</label><div class="items" style="margin-top:8px">${bs.map(b => `<div class="item">
           <img class="ic" src="thumbs/${b.kind}.webp?v=1" alt="" loading="lazy"><div class="nm">${E.CATALOG[b.kind].name} <small style="color:var(--dim);font-weight:400">#${b.id}</small></div>
-          <div class="ds">на картах: ${placedOn(b.id)} из 3</div>
+          <div class="ds">размещена: ${placedOn(b.id)} из 6 (3 карты × 2 стороны)</div>
           <div class="row2"><button class="btn ghost" data-sellb="${b.id}">Продать ${fmt(E.CATALOG[b.kind].price * E.SELL_RATE)}</button></div></div>`).join('') || '<div class="hg" style="grid-column:1/-1">Нет построек</div>'}</div>
         ${prof.balance < E.LOAN && prof.loan <= 0 ? `<div style="height:14px"></div><button class="btn" id="takeLoan">Взять кредит до ${fmt(E.LOAN)} (без процентов)</button>` : ''}`;
       body.querySelectorAll('[data-share]').forEach(b => b.onchange = async () => { const r = await call('share', { id: +b.dataset.share, on: b.checked }); if (r.profile) prof = r.profile; });
@@ -184,6 +184,7 @@ export function initAccount(G) {
   // ── base builder panel (the 3D view is the game's) ──
   const bui = el(`<div id="builderUI"><h3>Моя база</h3>
     <div class="maps2" id="bMaps"></div>
+    <div class="tip" id="bSideNote" style="order:0"></div>
     <div class="maps2" id="bSide"><button class="btn ghost on" data-s="0">◀ Левая сторона</button><button class="btn ghost" data-s="1">Правая сторона ▶</button></div>
     <label>Постройки — не размещены</label><div class="pal" id="bPal"></div>
     <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
@@ -215,6 +216,7 @@ export function initAccount(G) {
       $('bBad').textContent = it && it.bad ? 'Нельзя: ' + it.bad : b.items.some(i => i.bad) ? 'Есть постройки на плохом месте — переставьте их' : '';
       const cnt = k => b.items.filter(i => i.k === k).length;
       $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', +x.dataset.s === (b.side || 0)));
+      $('bSideNote').textContent = b.side ? 'Правая база — если вы играете за правую команду. Та же техника, своя расстановка.' : 'Левая база — если вы играете за левую команду. Та же техника, своя расстановка.';
       const jets = prof.machines.filter(m => m.kind === 'jet').length, helis = prof.machines.filter(m => m.kind === 'heli').length, b2 = prof.machines.filter(m => m.kind === 'b2').length;
       const nm = b.items.filter(i => i.mid).length;
       const wait = [['jet', cnt('runway') ? cnt('stand') : 0, 'стоянку самолёта' + (cnt('runway') ? '' : ' и взлётную полосу')], ['heli', cnt('helipad'), 'вертолётную площадку'], ['b2', cnt('runway') ? cnt('b2hangar') : 0, 'ангар B-2' + (cnt('runway') ? '' : ' и взлётную полосу')]]
@@ -224,19 +226,22 @@ export function initAccount(G) {
     },
     say(t) { if (t && t !== 'Сохранено') notify(t); else if (t) notify('Расстановка сохранена', 'ok'); },
   };
-  async function switchMap(m) {
-    if (B.active() && dirty() && !await ask('Изменения на этой карте не сохранены. Перейти на другую карту?', 'Перейти', 'Остаться')) return;
-    bMap = m; B.close(); B.open(m, prof, bui_api);
+  async function switchMap(m, side = bSide) {
+    if (m === bMap && side === bSide && B.active()) return;
+    if (B.active() && dirty() && !await ask('Изменения не сохранены. Перейти?', 'Перейти', 'Остаться')) return;
+    bMap = m; bSide = side; B.side(side); B.close(); B.open(m, prof, bui_api);
   }
   const norm = list => JSON.stringify(list.map(it => (it.mid ? 'm' + it.mid : 'b' + it.id) + ':' + it.x + ',' + it.z + ',' + it.r).sort());
-  const dirty = () => norm(B.items()) !== norm(prof.layouts[bMap] || []);
-  $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; B.open(bMap, prof, bui_api); };
-  $('bSide').querySelectorAll('button').forEach(b => b.onclick = () => { $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); B.side(+b.dataset.s); });
+  const saved = () => prof.layouts[B.key()] || (bSide ? E.mirror(prof.layouts[bMap] || []) : []);
+  const dirty = () => norm(B.items()) !== norm(saved()) || (bSide && !prof.layouts[B.key()]);
+  $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; bSide = 0; B.side(0); B.open(bMap, prof, bui_api); };
+  let bSide = 0;
+  $('bSide').querySelectorAll('button').forEach(b => b.onclick = () => switchMap(bMap, +b.dataset.s));
   $('bRot').onclick = () => B.rotate();
   $('bRand').onclick = () => { const miss = B.randomize(); notify(miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Техника расставлена случайно — не забудьте сохранить', miss ? 'err' : 'ok'); };
   $('bDel').onclick = () => B.remove();
-  $('bSave').onclick = async () => { if (B.hasBad()) return bui_api.say('Сначала переставьте то, что отмечено красным'); const r = await call('layoutSave', { map: bMap, items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };
-  $('bStd').onclick = async () => { if (!await ask('Расставить ваши постройки как на стандартной базе? Расстановка на этой карте заменится.', 'Расставить', 'Отмена')) return; const r = await call('layoutReset', { map: bMap }); if (r.err) return bui_api.say(r.err); prof = r.profile; B.close(); B.open(bMap, prof, bui_api); };
+  $('bSave').onclick = async () => { if (B.hasBad()) return bui_api.say('Сначала переставьте то, что отмечено красным'); const r = await call('layoutSave', { map: B.key(), items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };
+  $('bStd').onclick = async () => { if (!await ask('Расставить ваши постройки как на стандартной базе? Расстановка на этой карте заменится.', 'Расставить', 'Отмена')) return; const r = await call('layoutReset', { map: B.key() }); if (r.err) return bui_api.say(r.err); prof = r.profile; B.close(); B.open(bMap, prof, bui_api); };
   $('bExit').onclick = async () => { if (dirty() && !await ask('Выйти без сохранения? Изменения пропадут.', 'Выйти', 'Остаться')) return; B.close(); bui.classList.remove('on'); G.showScreen('menu'); renderBar(); };
 
   // ── friends ──

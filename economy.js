@@ -49,6 +49,11 @@ const ext = (k, r) => { const c = CATALOG[k]; return (r & 1) ? [c.hz, c.hx] : [c
 // your own side of the map, short of the towns in the middle
 const TERRITORY = { x0: -1560, x1: -700, z0: -1000, z1: 1000 };
 const inTerritory = (x, z) => x >= TERRITORY.x0 && x <= TERRITORY.x1 && z >= TERRITORY.z0 && z <= TERRITORY.z1;
+// each map has two base setups: the left side (key 'valley') and the right side (key 'valley@1'), both in map coordinates
+const sideOf = key => String(key).endsWith('@1') ? 1 : 0;
+const mapOf = key => String(key).replace('@1', '');
+const inSide = (side, x, z) => inTerritory(side ? -x : x, z);
+const mirror = list => list.map(b => ({ ...b, x: -b.x, r: (4 - b.r) & 3 }));
 function overlaps(items, gap = 2) {
   for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
     const a = items[i], b = items[j], [ax, az] = ext(a.k, a.r), [bx, bz] = ext(b.k, b.r);
@@ -58,6 +63,6 @@ function overlaps(items, gap = 2) {
 }
 // machines with a start spot of their own (aircraft start on their stands, pads and hangars)
 const PLACEABLE = Object.keys(CATALOG).filter(k => CATALOG[k].place);
-const api = { PLACEABLE, MAPS, CATALOG, STANDARD_ARMY, STARTER_MACHINES, STARTER_BUILDINGS, START_BALANCE, SELL_RATE, PAY_RATE, BOT_RATE, LOAN, fmt, defaultLayout, ext, TERRITORY, inTerritory, overlaps };
+const api = { PLACEABLE, MAPS, CATALOG, STANDARD_ARMY, STARTER_MACHINES, STARTER_BUILDINGS, START_BALANCE, SELL_RATE, PAY_RATE, BOT_RATE, LOAN, fmt, defaultLayout, ext, TERRITORY, inTerritory, overlaps, sideOf, mapOf, inSide, mirror };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ECON = api;
 })(typeof window !== 'undefined' ? window : globalThis);

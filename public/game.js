@@ -7928,19 +7928,19 @@ if (MOBILE) {
 // and clear of the fixed base buildings and of his other buildings. It must be good on the other side of the map
 // too (where the base stands when he plays blue), so a layout always fits.
 var builder = null, builderSide = 0;
-const bSx = () => (builder && builder.side ? -1 : 1);                    // layouts are kept in the left side's frame
+const bSx = () => 1;                                                     // each side's layout is kept in map coordinates
 const B_DY = { runway: 18, b2hangar: 12, repair: 12, stand: 10, helipad: 10, sam: 14, mg: 14 };   // allowed height range of the ground, m
 const B_COL = { ship: 0x3f5f74, tank: 0x6f7d40, jeep: 0xb8933a, l9: 0x3d4a52, moto: 0x6f7d40, harley: 0x222222, drone: 0x4b5a3c, runway: 0x6d7275, stand: 0x8a8f72, b2hangar: 0x9aa3a8, helipad: 0xd9b02a, repair: 0x7fa6c9, sam: 0xa9b86a, mg: 0xc97f5a };
 function bldSiteOk(b, items) {
-  if (!ECON.inTerritory(b.x, b.z)) return 'за пределами вашей территории';
+  if (!ECON.inSide(builder ? builder.side : 0, b.x, b.z)) return 'за пределами вашей территории';
   const [hx, hz] = ECON.ext(b.k, b.r);
   // the cheap checks first
   if (items.some(o => { if (o === b) return false; const [ox, oz] = ECON.ext(o.k, o.r); return Math.abs(o.x - b.x) < ox + hx + 2 && Math.abs(o.z - b.z) < oz + hz + 2; })) return 'накладывается на другую постройку';
   const yc = H(b.x, b.z); if (b.k === 'ship' ? yc > -4 : yc < 1.2) return b.k === 'ship' ? 'кораблю нужна глубокая вода' : 'вода';
-  for (const sx of [1, -1]) {                         // both sides of the map
-    const x0 = b.x * sx; let lo = 1e9, hi = -1e9;
+  {
+    const x0 = b.x; let lo = 1e9, hi = -1e9;
     for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) { const y = H(x0 + i / 4 * hx, b.z + k / 4 * hz); lo = Math.min(lo, y); hi = Math.max(hi, y); }
-    if (b.k === 'ship') { if (hi > -4) return 'кораблю нужна глубокая вода'; continue; }
+    if (b.k === 'ship') return hi > -4 ? 'кораблю нужна глубокая вода' : null;
     if (lo < 1.2) return 'вода';
     if (hi - lo > (b.mid ? 6 : B_DY[b.k] || 10)) return 'слишком неровно (' + Math.round(hi - lo) + ' м)';
     if (world.boxes.some(q => Math.abs(q.x - x0) < q.hx + hx + 2 && Math.abs(q.z - b.z) < q.hz + hz + 2 && q.y1 > -1)) return 'мешают здания базы';
@@ -7952,7 +7952,9 @@ function bldSiteOk(b, items) {
 }
 function openBuilder(map, prof, ui) {
   const kindOf = it => it.mid ? (prof.machines.find(m => m.id === it.mid) || {}).kind : (prof.buildings.find(b => b.id === it.id) || {}).kind;
-  builder = { map, prof, ui, side: (builder && builder.side) || builderSide, items: (prof.layouts[map] || []).map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
+  const side = builderSide, key = map + (side ? '@1' : '');
+  const src = prof.layouts[key] || (side ? ECON.mirror(prof.layouts[map] || []) : []);
+  builder = { map, key, prof, ui, side, items: src.map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
   BLD = [[], []]; applyMap(map); buildWorld(4242); worldSeed = null;
   scene.add(builder.ghosts);
   cmd.tx = cmd.x = (builder.side ? 1180 : -1180); cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
@@ -8114,7 +8116,7 @@ pie.querySelectorAll('button').forEach(b => b.onclick = () => {
   const a = b.dataset.a;
   if (a === 'move') { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; builder.sel = it; }
   else if (a === 'del') { builder.items = builder.items.filter(o => o !== it); builder.sel = null; if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); }
-  else { const l = (a === 'left') !== !!builder.side; it.r = (it.r + (a === 'flip' ? 2 : l ? 1 : 3)) & 3; }
+  else it.r = (it.r + (a === 'flip' ? 2 : a === 'left' ? 1 : 3)) & 3;
   builder.dirty = true;
   for (const o of builder.items) o.bad = bldSiteOk(o, builder.items);
   if (builder.hold) builder.hold.bad = bldSiteOk(builder.hold, builder.items);
@@ -8145,7 +8147,7 @@ const builderApi = {
         const [hx, hz] = near ? ECON.ext(near.k, near.r) : [0, 0];
         it.r = Math.floor(Math.random() * 4);
         if (near) { it.x = snap(rnd(near.x - hx - 70, near.x + hx + 70)); it.z = snap(rnd(near.z - hz - 110, near.z + hz + 110)); }
-        else { it.x = Math.round(rnd(T.x0 + 25, T.x1 - 25)); it.z = Math.round(rnd(T.z0 + 25, T.z1 - 25)); }
+        else { it.x = Math.round(rnd(T.x0 + 25, T.x1 - 25)) * (builder.side ? -1 : 1); it.z = Math.round(rnd(T.z0 + 25, T.z1 - 25)); }
         if (!bldSiteOk(it, builder.items)) { builder.items.push(it); return true; }
       }
       missed++; return false;
@@ -8159,7 +8161,8 @@ const builderApi = {
     builder.dirty = true; builderGhosts(); builder.ui.render(builder);
     return missed;
   },
-  side(s) { builderSide = s ? 1 : 0; if (!builder) return; builder.side = builderSide; cmd.tx = cmd.x = builderSide ? 1180 : -1180; builderGhosts(); builder.ui.render(builder); },
+  side(s) { builderSide = s ? 1 : 0; },
+  key: () => builder ? builder.key : null,
   open: openBuilder, close: closeBuilder, active: () => !!builder, hasBad: () => !!builder && (builder.items.some(i => i.bad) || !!builder.hold),
 };
 canvas.addEventListener('mousedown', e => { if (builder) { e.stopImmediatePropagation(); builderDown(e); } }, true);

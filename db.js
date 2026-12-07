@@ -96,10 +96,10 @@ async function giveStarter(c, uid) {
     const r = await c.query('INSERT INTO buildings (user_id, kind) VALUES ($1, $2) RETURNING id', [uid, kind]);
     (ids[kind] = ids[kind] || []).push(r.rows[0].id);
   }
-  for (const map of E.MAPS) {
-    const used = {};
-    const items = E.defaultLayout(map).map(b => ({ id: ids[b.k][used[b.k] = (used[b.k] || 0) + 1, used[b.k] - 1], x: b.x, z: b.z, r: b.r }));
-    await c.query('INSERT INTO layouts (user_id, map, items) VALUES ($1, $2, $3)', [uid, map, JSON.stringify(items)]);
+  for (const map of E.MAPS) for (const side of [0, 1]) {
+    const used = {}, plan = side ? E.mirror(E.defaultLayout(map)) : E.defaultLayout(map);
+    const items = plan.map(b => ({ id: ids[b.k][used[b.k] = (used[b.k] || 0) + 1, used[b.k] - 1], x: b.x, z: b.z, r: b.r }));
+    await c.query('INSERT INTO layouts (user_id, map, items) VALUES ($1, $2, $3)', [uid, map + (side ? '@1' : ''), JSON.stringify(items)]);
   }
 }
 async function login(username, password) {
@@ -142,15 +142,20 @@ async function profile(uid) {
   };
 }
 async function machinesOf(uid) { return (await q('SELECT id, kind, shared, battle FROM machines WHERE user_id = $1 ORDER BY id', [uid])).rows; }
-async function layoutOf(uid, map) {
-  const r = await q(`SELECT l.items FROM layouts l WHERE l.user_id = $1 AND l.map = $2`, [uid, map]);
+async function rawLayout(uid, map, side) {
+  const r = await q(`SELECT map, items FROM layouts WHERE user_id = $1 AND map = ANY($2)`, [uid, [map, map + '@1']]);
+  const row = k => (r.rows.find(x => x.map === k) || {}).items;
+  if (side) { const own = row(map + '@1'); if (own) return own; return E.mirror(row(map) || []); }
+  return row(map) || [];
+}
+async function layoutOf(uid, map, side = 0) {
+  const r = { rows: [{ items: await rawLayout(uid, map, side) }] };
   const owned = new Map((await q('SELECT id, kind FROM buildings WHERE user_id = $1', [uid])).rows.map(b => [b.id, b.kind]));
   return (r.rows.length ? r.rows[0].items : []).filter(it => it.id && owned.has(it.id)).map(it => ({ id: it.id, k: owned.get(it.id), x: it.x, z: it.z, r: it.r }));
 }
 // where the player's machines start on a map: mid → {x, z, r} (red frame)
-async function spotsOf(uid, map) {
-  const r = await q(`SELECT l.items FROM layouts l WHERE l.user_id = $1 AND l.map = $2`, [uid, map]);
-  const out = {}; for (const it of (r.rows.length ? r.rows[0].items : [])) if (it.mid) out[it.mid] = { x: it.x, z: it.z, r: it.r };
+async function spotsOf(uid, map, side = 0) {
+  const out = {}; for (const it of await rawLayout(uid, map, side)) if (it.mid) out[it.mid] = { x: it.x, z: it.z, r: it.r };
   return out;
 }
 
@@ -228,7 +233,8 @@ async function takeLoan(uid) {
   });
 }
 async function saveLayout(uid, map, items) {
-  if (!E.MAPS.includes(map) || !Array.isArray(items) || items.length > 200) return { err: 'Неверные данные' };
+  if (!E.MAPS.includes(E.mapOf(map)) || !Array.isArray(items) || items.length > 300) return { err: 'Неверные данные' };
+  const side = E.sideOf(map);
   const owned = new Map((await q('SELECT id, kind FROM buildings WHERE user_id = $1', [uid])).rows.map(b => [b.id, b.kind]));
   const mOwned = new Map((await q('SELECT id, kind FROM machines WHERE user_id = $1', [uid])).rows.map(m => [m.id, m.kind]));
   const seen = new Set(), clean = [], kinds = [];
@@ -238,7 +244,7 @@ async function saveLayout(uid, map, items) {
     const kind = mid ? mOwned.get(mid) : owned.get(id), key = mid ? 'm' + mid : 'b' + id;
     if (!kind || seen.has(key) || (mid && !E.PLACEABLE.includes(kind))) continue;
     const x = +it.x, z = +it.z, r = (it.r | 0) & 3;
-    if (!isFinite(x) || !isFinite(z) || !E.inTerritory(x, z)) continue;
+    if (!isFinite(x) || !isFinite(z) || !E.inSide(side, x, z)) continue;
     seen.add(key); clean.push({ ...(mid ? { mid } : { id }), x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, r }); kinds.push(kind);
   }
   if (E.overlaps(clean.map((it, i) => ({ ...it, k: kinds[i] })), 0.5)) return { err: 'Постройки или техника накладываются друг на друга' };
@@ -247,11 +253,12 @@ async function saveLayout(uid, map, items) {
 }
 // standard mode: the default plan, filled with the buildings the player owns
 async function resetLayout(uid, map) {
-  if (!E.MAPS.includes(map)) return { err: 'Нет такой карты' };
+  if (!E.MAPS.includes(E.mapOf(map))) return { err: 'Нет такой карты' };
+  const side = E.sideOf(map);
   const owned = (await q('SELECT id, kind FROM buildings WHERE user_id = $1 ORDER BY id', [uid])).rows;
   const pool_ = {}; for (const b of owned) (pool_[b.kind] = pool_[b.kind] || []).push(b.id);
   const items = [];
-  for (const b of E.defaultLayout(map)) { const id = (pool_[b.k] || []).shift(); if (id) items.push({ id, x: b.x, z: b.z, r: b.r }); }
+  for (const b of side ? E.mirror(E.defaultLayout()) : E.defaultLayout()) { const id = (pool_[b.k] || []).shift(); if (id) items.push({ id, x: b.x, z: b.z, r: b.r }); }
   // machine start spots that still fit stay
   const old = (await q('SELECT items FROM layouts WHERE user_id = $1 AND map = $2', [uid, map])).rows[0];
   const mk = new Map((await q('SELECT id, kind FROM machines WHERE user_id = $1', [uid])).rows.map(m => [m.id, m.kind]));

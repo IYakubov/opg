@@ -87,8 +87,6 @@ function iceBlueSpot(type, x, z, skin) {
 }
 // ── armies and bases ──
 // a team's base: the commander's saved layout for the map (red frame), placed on the team's side (blue = mirror in x)
-const placeB = (team, b) => team ? { ...b, x: -b.x, r: (4 - b.r) & 3 } : { ...b };
-const yawOf = (team, r) => team ? -(r * Math.PI / 2) : r * Math.PI / 2;
 // ground machines without a set place park in rows behind the barracks
 const GROUND_SPOTS = { tank: [[-1110, -10], [-1110, 25], [-1110, 60], [-1070, 5], [-1070, 45]], jeep: [[-1170, 150], [-1150, 165], [-1130, 180]], l9: [[-1110, 200]],
   moto: [[-1235, 75], [-1235, 90]], harley: [[-1235, 105]], drone: [[-1185, 14], [-1185, 22]] };
@@ -99,51 +97,50 @@ const inside = (b, x, z, m) => { const [hx, hz] = E.ext(b.k, b.r); return Math.a
 function buildForces(r, forces) {
   const vs = [], bases = [[], []], hangars = [];
   for (const team of [0, 1]) {
-    const F = forces[team], base = F.base.map(b => placeB(team, b)), red = F.base;
+    const F = forces[team], base = F.base;                         // map coordinates, on this team's side
     bases[team] = base.map(b => ({ id: b.id || null, k: b.k, x: b.x, z: b.z, r: b.r }));
-    const spots = { stand: red.filter(b => b.k === 'stand'), helipad: red.filter(b => b.k === 'helipad'), b2hangar: red.filter(b => b.k === 'b2hangar') };
+    const spots = { stand: base.filter(b => b.k === 'stand'), helipad: base.filter(b => b.k === 'helipad'), b2hangar: base.filter(b => b.k === 'b2hangar') };
     const used = { stand: 0, helipad: 0, b2hangar: 0 }, cnt = {}, extra = extraSpots();
     const taken = F.army.filter(m => m.start).map(m => m.start);
-    const free = (x, z) => !red.some(b => inside(b, x, z, 5)) && !taken.some(p => Math.hypot(p.x - x, p.z - z) < 9);
+    const W = (x, z, yaw) => team ? { x: -x, z, yaw: -yaw } : { x, z, yaw };   // a default place (left side's plan) on this side
+    const free = p => !base.some(b => inside(b, p.x, p.z, 5)) && !taken.some(q => Math.hypot(q.x - p.x, q.z - p.z) < 9);
     const isle = r.map === 'ice' || r.map === 'storm';
     for (const m of F.army) {
       const c = E.CATALOG[m.kind]; if (!c) continue;
       if (m.kind === 'ship' && r.map === 'storm') continue;              // no sea on Ночной шторм
       cnt[m.kind] = (cnt[m.kind] || 0) + 1;
-      let x, z, yaw = 0;
+      let sp;
       const spotKind = m.kind === 'jet' ? 'stand' : m.kind === 'heli' ? 'helipad' : m.kind === 'b2' ? 'b2hangar' : null;
-      if (spotKind) { const b = spots[spotKind][used[spotKind]++]; if (!b) continue; x = b.x; z = b.z; yaw = b.r * Math.PI / 2; }
-      else if (m.start) { x = m.start.x; z = m.start.z; yaw = m.start.r * Math.PI / 2; }
-      else if (m.kind === 'ship') { const p = SHIP_SPOTS[(cnt.ship - 1) % SHIP_SPOTS.length]; x = p[0]; z = p[1] + Math.floor((cnt.ship - 1) / SHIP_SPOTS.length) * 60; yaw = 0.25; }
+      if (spotKind) { const b = spots[spotKind][used[spotKind]++]; if (!b) continue; sp = { x: b.x, z: b.z, yaw: b.r * Math.PI / 2 }; }
+      else if (m.start) sp = { x: m.start.x, z: m.start.z, yaw: m.start.r * Math.PI / 2 };
+      else if (m.kind === 'ship') { const p = SHIP_SPOTS[(cnt.ship - 1) % SHIP_SPOTS.length]; sp = W(p[0], p[1] + Math.floor((cnt.ship - 1) / SHIP_SPOTS.length) * 60 + (team && isle ? 260 : 0), 0.25); }
       else {
         const list = GROUND_SPOTS[m.kind] || [], p = list[cnt[m.kind] - 1];
-        if (p && free(p[0], p[1])) { x = p[0]; z = p[1]; }
-        else { let q; do q = extra.next().value; while (!free(q[0], q[1])); x = q[0]; z = q[1]; }
-        yaw = Math.PI / 2;
+        sp = p ? W(p[0], p[1], Math.PI / 2) : null;
+        while (!sp || !free(sp)) { const q = extra.next().value; sp = W(q[0], q[1], Math.PI / 2); }
       }
-      const sp = team === 0 ? { x, z, yaw } : { x: -x, z: m.kind === 'ship' && isle && !m.start ? z + 260 : z, yaw: -yaw };
       const vid = `${team}${m.kind}${cnt[m.kind]}`;
       vs.push({ vid, team, type: c.type, skin: c.skin || null, n: cnt[m.kind], hp: SKIN_HP[c.skin] || HP[c.type], max: SKIN_HP[c.skin] || HP[c.type], alive: true, driver: null, ammo: 0, spent: false,
         spawn: sp, st: null, respawnAt: 0, lastHitBy: null, lastHitAt: 0, kind: m.kind, mid: m.mid || null, owner: m.owner || null });
     }
     // machine-gun posts are buildings with a gunner; repair hangars repair
     let g = 0, h = 0;
-    for (const b of red) {
+    for (const b of base) {
       if (b.k === 'mg') {
-        g++; const yaw = b.r * Math.PI / 2;
+        g++;
         vs.push({ vid: `${team}g${g}`, team, type: 'gunner', skin: null, n: g, hp: HP.gunner, max: HP.gunner, alive: true, driver: null, ammo: 0, spent: false,
-          spawn: team === 0 ? { x: b.x, z: b.z, yaw } : { x: -b.x, z: b.z, yaw: -yaw }, st: null, lastHitBy: null, lastHitAt: 0, kind: 'mg', bid: b.id || null, owner: F.baseOwner || null });
+          spawn: { x: b.x, z: b.z, yaw: b.r * Math.PI / 2 }, st: null, lastHitBy: null, lastHitAt: 0, kind: 'mg', bid: b.id || null, owner: F.baseOwner || null });
       }
       if (b.k === 'repair') {
-        h++; const p = placeB(team, b), [hx, hz] = E.ext('repair', p.r);
-        hangars.push({ team, idx: h - 1, x: p.x, z: p.z, hx: hx - 4, hz: hz - 2, hp: HANGAR.hp, max: HANGAR.hp, busy: null, prog: 0, from: 0, t0: 0, bid: b.id || null, owner: F.baseOwner || null });
+        h++; const [hx, hz] = E.ext('repair', b.r);
+        hangars.push({ team, idx: h - 1, x: b.x, z: b.z, hx: hx - 4, hz: hz - 2, hp: HANGAR.hp, max: HANGAR.hp, busy: null, prog: 0, from: 0, t0: 0, bid: b.id || null, owner: F.baseOwner || null });
       }
     }
   }
   return { vehicles: vs, bases, hangars };
 }
 // the standard army and base, for a side with no human player (bots fight with machines nobody owns)
-const virtualForce = () => ({ army: Object.entries(E.STANDARD_ARMY).flatMap(([k, n]) => Array.from({ length: n }, () => ({ kind: k }))), base: E.defaultLayout(), baseOwner: null });
+const virtualForce = team => ({ army: Object.entries(E.STANDARD_ARMY).flatMap(([k, n]) => Array.from({ length: n }, () => ({ kind: k }))), base: team ? E.mirror(E.defaultLayout()) : E.defaultLayout(), baseOwner: null });
 function makeVehicles(map) {
   const vs = [];
   for (const team of [0, 1]) {
@@ -345,7 +342,7 @@ async function teamPool(r, t) {
     if (out.some(m => m.owner === p.uid)) continue;
     for (const m of await db.machinesOf(p.uid)) if (!m.battle && (p.uid === cmd.uid || m.shared)) out.push({ mid: m.id, kind: m.kind, owner: p.uid, ownerName: p.name });
   }
-  const lay = await db.layoutOf(cmd.uid, r.map), spots = {}, starts = await db.spotsOf(cmd.uid, r.map);
+  const lay = await db.layoutOf(cmd.uid, r.map, t), spots = {}, starts = await db.spotsOf(cmd.uid, r.map, t);
   for (const b of lay) spots[b.k] = (spots[b.k] || 0) + 1;
   for (const m of out) if (m.owner === cmd.uid && starts[m.mid]) m.start = starts[m.mid];
   return { pool: out, spots, cmd: cmd.id, cmdUid: cmd.uid, layout: lay };
@@ -368,7 +365,7 @@ async function prepareForces(r) {
     const bots = (r.bots || []).filter(b => b.team === t).length;
     if (!uids[t].length) {
       if (!bots) return { err: 'В команде ' + (t ? 'синих' : 'красных') + ' никого нет' };
-      forces[t] = virtualForce(); continue;                      // bots only: their own standard army
+      forces[t] = virtualForce(t); continue;                      // bots only: their own standard army
     }
     const P = await teamPool(r, t);
     const chosen = (r.army && r.army[t]) ? P.pool.filter(m => r.army[t].includes(m.mid)) : defaultPick(P);
