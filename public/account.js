@@ -45,7 +45,7 @@ export function initAccount(G) {
     #builderUI .maps2{display:flex;gap:6px}#builderUI .maps2 button{flex:1;margin:0;padding:9px 4px;font-size:9px}#builderUI .maps2 button.on{background:var(--acc);color:#1a1a16}
     #builderUI .pal{display:flex;flex-direction:column;gap:6px}#builderUI .pal button{margin:0;justify-content:space-between;padding:10px 12px;font-size:10px;text-transform:none;letter-spacing:.02em}
     #builderUI .tip{font-size:11px;color:var(--dim);line-height:1.5}#builderUI .bad{color:var(--red);font-size:12px;min-height:16px}
-    #builderUI .row3{display:flex;gap:6px}#builderUI .row3 .btn{margin:0;padding:10px 4px;font-size:9px}
+    #builderUI .col4{display:flex;flex-direction:column;gap:6px}#builderUI .col4 .btn{margin:0;width:100%;padding:12px 8px;font-size:10px}
     #toast{position:fixed;left:50%;top:14px;transform:translate(-50%,-140%);z-index:60;background:rgba(22,25,27,.97);border:1px solid var(--acc);border-radius:14px;padding:14px 18px;width:max-content;max-width:min(560px,92vw);text-align:center;font-size:13px;line-height:1.5;box-shadow:0 18px 50px rgba(0,0,0,.55);transition:transform .28s cubic-bezier(.2,.9,.3,1.2),opacity .2s;opacity:0;pointer-events:none}
     #toast.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}#toast.err{border-color:var(--red)}#toast.ok{border-color:var(--green)}
     #toast .ti{font:800 11px Unbounded;letter-spacing:.12em;text-transform:uppercase;margin-bottom:4px;color:var(--acc)}#toast.err .ti{color:var(--red)}#toast.ok .ti{color:var(--green)}#toast .row2{display:flex;gap:8px;margin-top:10px;justify-content:center}#toast .btn{margin:0;width:auto;padding:10px 16px;font-size:10px}
@@ -185,14 +185,12 @@ export function initAccount(G) {
   const bui = el(`<div id="builderUI"><h3>Моя база</h3>
     <div class="maps2" id="bMaps"></div>
     <div class="maps2" id="bSide"><button class="btn ghost on" data-s="0">◀ Левая сторона</button><button class="btn ghost" data-s="1">Правая сторона ▶</button></div>
-    <div class="tip">Ставьте купленные постройки на свою половину карты. ПКМ — двигать карту, колесо — масштаб. <b>Клик по постройке или машине</b> — круговое меню: переместить, повернуть на 90° влево/вправо, на 180°, убрать. <b>Esc</b> — отменить. Площадка выравнивается; слишком крутые склоны и вода не годятся. Вы играете то слева, то справа — в зависимости от команды. База одна: справа она стоит зеркально. Поэтому место проверяется на обеих сторонах, а кнопки ниже показывают, как база выглядит слева и справа.</div>
     <label>Постройки — не размещены</label><div class="pal" id="bPal"></div>
     <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
     <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
     <div class="bad" id="bBad"></div>
-    <div class="row3"><button class="btn ghost" id="bRot">Повернуть</button><button class="btn ghost" id="bDel">Убрать</button></div>
+    <div class="col4"><button class="btn ghost" id="bRot">Повернуть</button><button class="btn ghost" id="bDel">Убрать</button><button class="btn" id="bSave">Сохранить</button><button class="btn ghost" id="bStd">Стандарт</button></div>
     <button class="btn ghost" id="bRand" style="margin:0">🎲 Расставить случайно</button>
-    <div class="row3"><button class="btn" id="bSave">Сохранить</button><button class="btn ghost" id="bStd">Стандарт</button></div>
     <button class="btn ghost" id="bExit" style="margin:0">Выйти</button>
     <div class="tip" id="bWait"></div>
     <div class="tip" id="bInfo"></div></div>`);
@@ -308,13 +306,6 @@ export function initAccount(G) {
     let html = `<label>Командир вашей команды</label><div class="cmdRow">${mates.map(p => `<button class="vbtn ${p.id === cmdId ? 'cmd' : ''} ${me.vote === p.id ? 'mine' : ''}" data-vote="${p.id}">${p.id === cmdId ? '★ ' : ''}${esc(p.name)} · ${votes(p.id)}</button>`).join('')}
       ${iAmCmd && mates.length > 1 ? `<span class="tip" style="font-size:11px;color:var(--dim);align-self:center">клик по голосу — проголосовать</span>` : ''}</div>`;
     if (iAmCmd && mates.length > 1) html += `<div class="cmdRow">${mates.filter(p => p.id !== me.id).map(p => `<button class="vbtn" data-give="${p.id}">Передать командование: ${esc(p.name)}</button>`).join('')}</div>`;
-    if (pool && pool.team === team) {
-      const on = pool.pool.filter(m => m.on), fits = pool.pool.filter(m => m.fits);
-      const sum = fits.reduce((s, m) => s + E.CATALOG[m.kind].price, 0);
-      html += `<label style="margin-top:10px">Армия команды · ${fits.length} машин на ${fmt(sum)}${on.length > fits.length ? ` · <span style="color:var(--red)">${on.length - fits.length} не помещаются на базе</span>` : ''}</label>`;
-      html += `<div class="tip" style="font-size:11px;color:var(--dim);margin:4px 0 8px">${iAmCmd ? 'Вы командир: нажмите на машину, чтобы взять её в бой или оставить в ангаре. Чужие — те, что товарищи разрешили для командного боя.' : 'Армию выбирает командир. Свои машины для него отмечайте в ангаре: «для командного боя».'} Противник ваш выбор не видит.</div>`;
-      html += `<div class="pool">${pool.pool.map(m => `<div class="pm ${m.on ? '' : 'off'} ${m.on && !m.fits ? 'nofit' : ''}" data-mid="${m.mid}">${KIND_ICON[m.kind]} ${E.CATALOG[m.kind].name}<small>${m.ownerName !== (me && me.name) ? ' · ' + esc(m.ownerName) : ''}</small></div>`).join('') || '<div class="tip">Нет машин. Купите их в магазине (главное меню).</div>'}</div>`;
-    }
     html += `<div class="inv"><input class="txt" id="invName" maxlength="16" placeholder="Имя игрока"><button class="btn ghost" id="invMine">Позвать в команду</button><button class="btn ghost" id="invEnemy">Вызвать на бой</button></div><div class="msg" id="invMsg"></div>`;
     army.innerHTML = html;
     army.querySelectorAll('[data-vote]').forEach(b => b.onclick = () => socket.emit('vote', b.dataset.vote));
