@@ -27,7 +27,7 @@ const PORT = process.env.PORT || 3000;
 // ── game constants (keep in sync with client) ──
 const MAX_PLAYERS = 16;
 const MATCH_TIME = 24 * 60 * 60; // safety cap, seconds; normally a match ends when one side has no machines left
-const DESERT_T = 3 * 60 * 60 * 1000;   // a battle nobody is in any more: a draw after 3 hours
+const DESERT_T = (+process.env.DESERT_MIN || 180) * 60 * 1000;   // a battle nobody is in any more: a draw after 3 hours
 const HP = { tank: 120, jeep: 50, plane: 70, ship: 260, gunner: 40, icbm: 90, drone: 8, soldier: 30, moto: 35 };
 const MACHINES = 17;             // per team; machine-gun posts, drones and foot soldiers don't count
 const NOT_MACHINE = new Set(['gunner', 'drone', 'soldier']);
@@ -406,8 +406,17 @@ function tick(r) {
   if (r.state !== 'playing') return;
   const now = Date.now();
   if (now >= r.endsAt) endMatch(r, true);
-  // everyone has left: the battle waits 3 hours for somebody to come back, then it is a draw
-  if (online(r).length) r.emptySince = 0; else if (!r.emptySince) r.emptySince = now; else if (now - r.emptySince > DESERT_T) return endMatch(r, true);
+  // a side that ran away (none of its players here): its machines stay on the field and the enemy may hunt them down
+  // one by one. 3 hours after the side left, the battle ends as a draw and whatever survived goes back to its owners.
+  r.fled = r.fled || [0, 0];
+  for (const t of [0, 1]) {
+    const had = (r.startUids || [[], []])[t].length, here = online(r).some(p => p.team === t && p.uid);
+    if (!had || here) { if (r.fled[t]) { r.fled[t] = 0; io.to(r.code).emit('fled', { team: t, back: true }); } continue; }
+    if (!r.fled[t]) { r.fled[t] = now; io.to(r.code).emit('fled', { team: t, until: now + DESERT_T }); }
+    else if (now - r.fled[t] > DESERT_T) return endMatch(r, true);
+  }
+  if (!online(r).length && (!r.startUids || !r.startUids[0].length || !r.startUids[1].length) && (r.emptySince = r.emptySince || now) && now - r.emptySince > DESERT_T) return endMatch(r, true);
+  if (online(r).length) r.emptySince = 0;
   hangarTick(r);
   botTick(r);
 }

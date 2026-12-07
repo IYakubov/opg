@@ -305,11 +305,24 @@ export function initAccount(G) {
   // ── pause menu: the commander may give up the battle ──
   const pcard = document.querySelector('#pause .card');
   const sur = el(`<button class="btn ghost" id="surBtn" style="display:none;border-color:var(--red);color:var(--red)">Сдаться — бой закончится победой противника</button>`);
-  const note = el(`<div class="tip" id="leaveNote" style="display:none;font-size:11px;color:var(--dim);margin-top:8px">«Выйти» — уйти с поля боя: ваша техника останется и её могут уничтожить. С остальной техникой можно сразу начать другой бой, а сюда вернуться, пока бой идёт.</div>`);
+  const note = el(`<div class="tip" id="leaveNote" style="display:none;font-size:11px;color:var(--dim);margin-top:8px">«Сбежать» — уйти с поля боя: ваша техника останется, противник может добить её и забрать деньги. Через 3 часа бой закончится ничьей, уцелевшее вернётся вам. С остальной техникой можно сразу начать другой бой, а сюда вернуться, пока бой идёт.</div>`);
   pcard.appendChild(sur); pcard.appendChild(note);
   const updPause = () => { const r = G.room(), me = G.me(); const on = r && me && r.state === 'playing'; sur.style.display = on && (r.cmd || [])[me.team] === G.myId() ? '' : 'none'; note.style.display = on ? '' : 'none'; };
   socket.on('room', updPause); new MutationObserver(updPause).observe($('pause'), { attributes: true, attributeFilter: ['class'] });
   sur.onclick = () => { if (confirm('Сдаться? Бой закончится, победит противник.')) socket.emit('surrender'); };
+
+  // a side ran away: its machines are still out there
+  socket.on('fled', d => {
+    const me = G.me(); if (!me || !d) return;
+    const mine = d.team === me.team;
+    if (d.back) { toast(mine ? 'Ваша команда вернулась в бой' : 'Противник вернулся в бой', [], 5000); return; }
+    const h = new Date(d.until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    toast(mine ? `Ваша команда покинула бой. Техника осталась на поле — противник может её уничтожить. Если никто не вернётся, в ${h} бой закончится ничьей и уцелевшая техника вернётся владельцам.`
+      : `<b>Противник сбежал!</b> Его техника осталась на поле — уничтожайте её по одной, деньги ваши (50% цены). Не хотите — можно уйти: в ${h} бой закончится ничьей, уцелевшее вернётся владельцу.`, [], 14000);
+  });
+  // in a battle the Leave button is running away
+  const leaveTxt = $('pLeaveBtn').textContent;
+  socket.on('room', () => { const r = G.room(); $('pLeaveBtn').textContent = r && r.state === 'playing' ? 'Сбежать с поля боя' : leaveTxt; });
 
   // ── result: what the battle earned ──
   socket.on('matchEnd', d => {
