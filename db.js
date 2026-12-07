@@ -67,6 +67,27 @@ async function init() {
       });
     }
   }
+  // one-off admin task: ADMIN_RESET="name1,name2@tag" makes those accounts as new: no machines, the starter base,
+  // the start balance, no loan; done once per tag
+  if (process.env.ADMIN_RESET) {
+    const [names, tag] = process.env.ADMIN_RESET.split('@');
+    for (const name of names.split(',').map(x => x.trim()).filter(Boolean)) {
+      const key = 'reset:' + name.toLowerCase() + ':' + (tag || '1');
+      if ((await q('SELECT 1 FROM admin_done WHERE key = $1', [key])).rows.length) continue;
+      const u = await userId(name);
+      if (!u) { console.log('admin reset: no player', name); continue; }
+      await tx(async c => {
+        await c.query('DELETE FROM machines WHERE user_id = $1', [u.id]);
+        await c.query('DELETE FROM buildings WHERE user_id = $1', [u.id]);
+        await c.query('DELETE FROM layouts WHERE user_id = $1', [u.id]);
+        await c.query('UPDATE users SET balance = $2, loan = 0 WHERE id = $1', [u.id, E.START_BALANCE]);
+        await c.query('INSERT INTO ledger (user_id, amount, why) VALUES ($1, 0, $2)', [u.id, 'Аккаунт обновлён: всё удалено, начальный баланс']);
+        await giveStarter(c, u.id);
+        await c.query('INSERT INTO admin_done (key) VALUES ($1)', [key]);
+        console.log('admin reset:', u.username, 'balance', E.START_BALANCE);
+      });
+    }
+  }
   // read-only admin look: ADMIN_SHOW="name1,name2" prints each player's money, machines and recent ledger to the log
   for (const name of String(process.env.ADMIN_SHOW || '').split(',').map(x => x.trim()).filter(Boolean)) {
     const u = await userId(name);
