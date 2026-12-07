@@ -7934,6 +7934,9 @@ const B_COL = { ship: 0x3f5f74, tank: 0x6f7d40, jeep: 0xb8933a, l9: 0x3d4a52, mo
 function bldSiteOk(b, items) {
   if (!ECON.inTerritory(b.x, b.z)) return 'за пределами вашей территории';
   const [hx, hz] = ECON.ext(b.k, b.r);
+  // the cheap checks first
+  if (items.some(o => { if (o === b) return false; const [ox, oz] = ECON.ext(o.k, o.r); return Math.abs(o.x - b.x) < ox + hx + 2 && Math.abs(o.z - b.z) < oz + hz + 2; })) return 'накладывается на другую постройку';
+  const yc = H(b.x, b.z); if (b.k === 'ship' ? yc > -4 : yc < 1.2) return b.k === 'ship' ? 'кораблю нужна глубокая вода' : 'вода';
   for (const sx of [1, -1]) {                         // both sides of the map
     const x0 = b.x * sx; let lo = 1e9, hi = -1e9;
     for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) { const y = H(x0 + i / 4 * hx, b.z + k / 4 * hz); lo = Math.min(lo, y); hi = Math.max(hi, y); }
@@ -8126,6 +8129,36 @@ const builderApi = {
   remove() { const it = builder.hold || builder.sel; if (!it) return; pieClose(); if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
   cancel() { const it = builder.hold; if (!it) return; builder.hold = null; if (it.from) { Object.assign(it, it.from); delete it.from; builder.items.push(it); it.bad = bldSiteOk(it, builder.items); } builderGhosts(); builder.ui.render(builder); },
   items: () => builder.items.map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
+  // «Расставить случайно»: every machine somewhere on the player's side of the map (ships on the water); buildings
+  // not placed yet go down too — aircraft spots (stands, helipads, B-2 hangars) close to the runway
+  randomize() {
+    pieClose(); if (builder.hold) builderApi.cancel();
+    const T = ECON.TERRITORY, rnd = (a, b) => a + Math.random() * (b - a);
+    const rw = builder.items.find(i => i.k === 'runway');
+    const placedB = new Set(builder.items.filter(i => i.id).map(i => i.id));
+    const freeB = builder.prof.buildings.filter(b => !placedB.has(b.id)).sort((a, b) => (a.kind === 'runway' ? -1 : 0) - (b.kind === 'runway' ? -1 : 0));
+    builder.items = builder.items.filter(i => !i.mid);                         // the machines are all placed anew
+    const ms = builder.prof.machines.filter(m => ECON.CATALOG[m.kind].place);
+    let missed = 0;
+    const put = (it, near) => {
+      for (let t = 0; t < 500; t++) {
+        const [hx, hz] = near ? ECON.ext(near.k, near.r) : [0, 0];
+        it.r = Math.floor(Math.random() * 4);
+        if (near) { it.x = snap(rnd(near.x - hx - 70, near.x + hx + 70)); it.z = snap(rnd(near.z - hz - 110, near.z + hz + 110)); }
+        else { it.x = Math.round(rnd(T.x0 + 25, T.x1 - 25)); it.z = Math.round(rnd(T.z0 + 25, T.z1 - 25)); }
+        if (!bldSiteOk(it, builder.items)) { builder.items.push(it); return true; }
+      }
+      missed++; return false;
+    };
+    for (const b of freeB) {
+      const it = { id: b.id, k: b.kind, x: 0, z: 0, r: 0 }, air = ['stand', 'helipad', 'b2hangar'].includes(b.kind);
+      put(it, air ? (builder.items.find(i => i.k === 'runway') || rw) : null);
+    }
+    for (const m of ms) put({ mid: m.id, k: m.kind, x: 0, z: 0, r: 0 }, null);
+    for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
+    builder.dirty = true; builderGhosts(); builder.ui.render(builder);
+    return missed;
+  },
   side(s) { builderSide = s ? 1 : 0; if (!builder) return; builder.side = builderSide; cmd.tx = cmd.x = builderSide ? 1180 : -1180; builderGhosts(); builder.ui.render(builder); },
   open: openBuilder, close: closeBuilder, active: () => !!builder, hasBad: () => !!builder && (builder.items.some(i => i.bad) || !!builder.hold),
 };

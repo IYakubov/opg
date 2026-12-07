@@ -38,7 +38,7 @@ export function initAccount(G) {
     .item .own{font-size:11px;color:var(--txt)}.item .row2{display:flex;gap:6px}.item .row2 .btn{margin:0;padding:9px 6px;font-size:10px}
     .hgList{display:flex;flex-direction:column;gap:6px}.hg{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);font-size:12px}
     .hg .nm{flex:1}.hg img{width:54px;height:36px;object-fit:contain;flex:none}.hg .xbtn{white-space:nowrap}.hg .busy{color:var(--dim);font-size:11px}
-    .sw{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);cursor:pointer;white-space:nowrap}.sw input{accent-color:var(--acc)}
+    .sw{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);cursor:pointer;white-space:nowrap;text-transform:none;letter-spacing:0}.sw input{accent-color:var(--acc)}
     .msg{min-height:18px;margin-top:10px;font-size:12px;color:var(--red)}.msg.ok{color:var(--green)}
     #builderUI{position:fixed;top:12px;left:12px;bottom:12px;width:300px;z-index:25;display:none;flex-direction:column;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;overflow-y:auto;text-align:left}
     #builderUI.on{display:flex}#builderUI h3{font:800 14px Unbounded;margin:0}
@@ -158,11 +158,15 @@ export function initAccount(G) {
       const ms = [...prof.machines].sort((a, b) => MACHINE_ORDER.indexOf(a.kind) - MACHINE_ORDER.indexOf(b.kind));
       const bs = [...prof.buildings].sort((a, b) => BUILD_ORDER.indexOf(a.kind) - BUILD_ORDER.indexOf(b.kind));
       const placedOn = id => Object.entries(prof.layouts).filter(([, items]) => items.some(it => it.id === id)).length;
-      body.innerHTML = `<label>Техника (${ms.length})</label><div class="hgList">${ms.map(m => `<div class="hg"><img src="thumbs/${m.kind}.webp?v=1" alt="" loading="lazy"><span class="nm">${E.CATALOG[m.kind].name} <small style="color:var(--dim)">#${m.id}</small>${m.battle ? ' <span class="busy">· в бою</span>' : ''}</span>
+      body.innerHTML = `<label>Техника (${ms.length})</label><div class="items" style="margin-top:8px">${ms.map(m => `<div class="item">
+          <img class="ic" src="thumbs/${m.kind}.webp?v=1" alt="" loading="lazy"><div class="nm">${E.CATALOG[m.kind].name} <small style="color:var(--dim);font-weight:400">#${m.id}</small></div>
+          <div class="ds">${m.battle ? '<span style="color:var(--acc)">● сейчас в бою</span>' : 'в ангаре'}</div>
           <label class="sw" title="Командир вашей команды сможет взять её в бой"><input type="checkbox" data-share="${m.id}" ${m.shared ? 'checked' : ''}>для командного боя</label>
-          <button class="xbtn" data-sellm="${m.id}">Продать ${fmt(E.CATALOG[m.kind].price * E.SELL_RATE)}</button></div>`).join('') || '<div class="hg">Пусто — купите технику во вкладке «Техника»</div>'}</div>
-        <div style="height:14px"></div><label>Постройки (${bs.length})</label><div class="hgList">${bs.map(b => `<div class="hg"><img src="thumbs/${b.kind}.webp?v=1" alt="" loading="lazy"><span class="nm">${E.CATALOG[b.kind].name} <small style="color:var(--dim)">#${b.id} · на картах: ${placedOn(b.id)} из 3</small></span>
-          <button class="xbtn" data-sellb="${b.id}">Продать ${fmt(E.CATALOG[b.kind].price * E.SELL_RATE)}</button></div>`).join('') || '<div class="hg">Нет построек</div>'}</div>
+          <div class="row2"><button class="btn ghost" data-sellm="${m.id}">Продать ${fmt(E.CATALOG[m.kind].price * E.SELL_RATE)}</button></div></div>`).join('') || '<div class="hg" style="grid-column:1/-1">Пусто — купите технику во вкладке «Техника»</div>'}</div>
+        <div style="height:16px"></div><label>Постройки (${bs.length})</label><div class="items" style="margin-top:8px">${bs.map(b => `<div class="item">
+          <img class="ic" src="thumbs/${b.kind}.webp?v=1" alt="" loading="lazy"><div class="nm">${E.CATALOG[b.kind].name} <small style="color:var(--dim);font-weight:400">#${b.id}</small></div>
+          <div class="ds">на картах: ${placedOn(b.id)} из 3</div>
+          <div class="row2"><button class="btn ghost" data-sellb="${b.id}">Продать ${fmt(E.CATALOG[b.kind].price * E.SELL_RATE)}</button></div></div>`).join('') || '<div class="hg" style="grid-column:1/-1">Нет построек</div>'}</div>
         ${prof.balance < E.LOAN && prof.loan <= 0 ? `<div style="height:14px"></div><button class="btn" id="takeLoan">Взять кредит до ${fmt(E.LOAN)} (без процентов)</button>` : ''}`;
       body.querySelectorAll('[data-share]').forEach(b => b.onchange = async () => { const r = await call('share', { id: +b.dataset.share, on: b.checked }); if (r.profile) prof = r.profile; });
       const sellIt = (what, id, name) => async () => {
@@ -187,8 +191,10 @@ export function initAccount(G) {
     <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
     <div class="bad" id="bBad"></div>
     <div class="row3"><button class="btn ghost" id="bRot">Повернуть</button><button class="btn ghost" id="bDel">Убрать</button></div>
+    <button class="btn ghost" id="bRand" style="margin:0">🎲 Расставить случайно</button>
     <div class="row3"><button class="btn" id="bSave">Сохранить</button><button class="btn ghost" id="bStd">Стандарт</button></div>
     <button class="btn ghost" id="bExit" style="margin:0">Выйти</button>
+    <div class="tip" id="bWait"></div>
     <div class="tip" id="bInfo"></div></div>`);
   document.body.appendChild(bui);
   let bMap = 'valley';
@@ -213,6 +219,9 @@ export function initAccount(G) {
       $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', +x.dataset.s === (b.side || 0)));
       const jets = prof.machines.filter(m => m.kind === 'jet').length, helis = prof.machines.filter(m => m.kind === 'heli').length, b2 = prof.machines.filter(m => m.kind === 'b2').length;
       const nm = b.items.filter(i => i.mid).length;
+      const wait = [['jet', cnt('runway') ? cnt('stand') : 0, 'стоянку самолёта' + (cnt('runway') ? '' : ' и взлётную полосу')], ['heli', cnt('helipad'), 'вертолётную площадку'], ['b2', cnt('runway') ? cnt('b2hangar') : 0, 'ангар B-2' + (cnt('runway') ? '' : ' и взлётную полосу')]]
+        .map(([k, spots, need]) => { const n = prof.machines.filter(m => m.kind === k).length - spots; return n > 0 ? `<div style="display:flex;align-items:center;gap:8px;margin-top:6px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name} ×${n} — купите ${need}</div>` : ''; }).join('');
+      $('bWait').innerHTML = wait ? `<label style="margin-top:6px">Ждут места</label>${wait}` : '';
       $('bInfo').innerHTML = (nm ? `Расставлено техники: ${nm}. ` : 'Техника не расставлена — в бой пойдёт вся, на стандартных местах. ') + `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
     },
     say(t) { if (t && t !== 'Сохранено') notify(t); else if (t) notify('Расстановка сохранена', 'ok'); },
@@ -226,6 +235,7 @@ export function initAccount(G) {
   $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; B.open(bMap, prof, bui_api); };
   $('bSide').querySelectorAll('button').forEach(b => b.onclick = () => { $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); B.side(+b.dataset.s); });
   $('bRot').onclick = () => B.rotate();
+  $('bRand').onclick = () => { const miss = B.randomize(); notify(miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Техника расставлена случайно — не забудьте сохранить', miss ? 'err' : 'ok'); };
   $('bDel').onclick = () => B.remove();
   $('bSave').onclick = async () => { if (B.hasBad()) return bui_api.say('Сначала переставьте то, что отмечено красным'); const r = await call('layoutSave', { map: bMap, items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };
   $('bStd').onclick = async () => { if (!await ask('Расставить ваши постройки как на стандартной базе? Расстановка на этой карте заменится.', 'Расставить', 'Отмена')) return; const r = await call('layoutReset', { map: bMap }); if (r.err) return bui_api.say(r.err); prof = r.profile; B.close(); B.open(bMap, prof, bui_api); };
