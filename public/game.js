@@ -145,7 +145,7 @@ $('copyBtn').onclick = () => {
   const link = location.origin + location.pathname + '?code=' + room.code;
   (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(
     () => { $('copyBtn').textContent = 'Ссылка скопирована'; setTimeout(() => $('copyBtn').textContent = 'Скопировать ссылку', 1500); },
-    () => prompt('Ссылка-приглашение', link));
+    () => window.gameNotify && window.gameNotify('Скопируйте ссылку: ' + link, 'info', 'Ссылка-приглашение'));
 };
 $('mTeam').onclick = () => socket.emit('setMode', 'team');
 $('mFfa').onclick = () => socket.emit('setMode', 'ffa');
@@ -7957,25 +7957,73 @@ function openBuilder(map, prof, ui) {
 }
 function closeBuilder() {
   if (!builder) return;
+  pieClose();
   scene.remove(builder.ghosts); builder = null; BLD = null;
   if (world) { scene.remove(world.group); world = null; }       // the menu backdrop is rebuilt with the standard plan
 }
+// ── what the player sees: the real buildings and machines (made once per item, then only moved and turned) ──
+const PV = {};
+function pvMats() {
+  if (PV.m) return PV.m;
+  const M = (c, x = {}) => new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: .85, flatShading: true }, x));
+  const rw = (() => { const cv = document.createElement('canvas'); cv.width = 64; cv.height = 512; const g = cv.getContext('2d'); g.fillStyle = '#3c3e3f'; g.fillRect(0, 0, 64, 512);
+    g.fillStyle = '#d8d6cc'; for (let y = 10; y < 512; y += 64) g.fillRect(29, y, 6, 36); g.fillRect(2, 0, 3, 512); g.fillRect(59, 0, 3, 512);
+    const t = new THREE.CanvasTexture(cv); t.wrapT = THREE.RepeatWrapping; t.repeat.set(1, 6); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+  const hp = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 256; const c = cv.getContext('2d');
+    c.fillStyle = '#3a3d3c'; c.beginPath(); c.arc(128, 128, 126, 0, TAU); c.fill(); c.strokeStyle = '#e8b53a'; c.lineWidth = 9; c.beginPath(); c.arc(128, 128, 108, 0, TAU); c.stroke();
+    c.fillStyle = '#f2f0e8'; c.fillRect(82, 66, 22, 124); c.fillRect(152, 66, 22, 124); c.fillRect(82, 117, 92, 22); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+  return (PV.m = { conc: M(0xa29f96), asph: M(0x5f6264), yel: new THREE.MeshBasicMaterial({ color: 0xd9b02a }), dark: M(0x3a3d3e), olive: M(0x5d6640), sand: M(0xa08f6a),
+    metal: M(0x80878a, { metalness: .4, roughness: .55, side: THREE.DoubleSide }), team: M(TEAM_COL[0]), rw: new THREE.MeshStandardMaterial({ map: rw, roughness: .95 }),
+    hp: new THREE.MeshStandardMaterial({ map: hp, roughness: .9, transparent: true }) });
+}
+function previewBuilding(k) {
+  const m = pvMats(), g = new THREE.Group(), [ex, ez] = ECON.ext(k, 0);
+  const box = (w, h, d, mat, x = 0, y = 0, z = 0) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.set(x, y + h / 2, z); b.castShadow = b.receiveShadow = true; g.add(b); return b; };
+  const flat = (w, d, mat, y) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat); p.rotation.x = -Math.PI / 2; p.position.y = y; p.receiveShadow = true; g.add(p); return p; };
+  if (k === 'runway') { const p = new THREE.Mesh(new THREE.PlaneGeometry((ez - 2) * 2, ex * 2), m.rw); p.rotation.set(-Math.PI / 2, 0, Math.PI / 2); p.position.y = 0.2; g.add(p); }
+  else if (k === 'stand') { flat(28, 32, m.asph, 0.15); flat(0.35, 26, m.yel, 0.2); const b = flat(24, 1.2, m.yel, 0.2); b.position.z = 12; }
+  else if (k === 'helipad') { const d = new THREE.Mesh(new THREE.CircleGeometry(11, 40), m.hp); d.rotation.x = -Math.PI / 2; d.position.y = 0.2; g.add(d); }
+  else if (k === 'b2hangar') { flat(ex * 2 - 4, ez * 2, m.asph, 0.15); const a = new THREE.Mesh(new THREE.CylinderGeometry(21, 21, ez * 2 - 4, 18, 1, true, -Math.PI / 2, Math.PI), m.metal); a.rotation.set(-Math.PI / 2, 0, 0); a.castShadow = true; g.add(a); }
+  else if (k === 'repair') {
+    box(44, 0.3, 34, m.conc); const a = new THREE.Mesh(new THREE.CylinderGeometry(15, 15, 36, 20, 1, true, -Math.PI / 2, Math.PI), m.metal); a.rotation.set(-Math.PI / 2, Math.PI / 2, 0, 'YXZ'); a.position.y = 2.5; a.castShadow = true; g.add(a);
+    for (const sz of [-1, 1]) { box(36, 2.5, 0.8, m.conc, 0, 0, sz * 15); box(36.2, 0.9, 0.1, m.team, 0, 1.4, sz * 15.45); }
+  } else if (k === 'sam') {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(11, 13, 1.6, 10), m.conc); g.add(p); box(5, 2, 7.5, m.olive, 0, 0.8, 0);
+    const rack = new THREE.Group(); rack.position.set(0, 3, 0); rack.rotation.x = -0.7; g.add(rack);
+    for (let q = 0; q < 4; q++) { const tb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 7), m.olive); tb.position.set(q % 2 ? 0.65 : -0.65, (q < 2 ? 0.65 : -0.65) + 1, 1.2); rack.add(tb); }
+    box(0.6, 7, 0.6, m.dark, 6, 0, 0); box(5.5, 2, 0.35, m.olive, 6, 6.4, 0);
+  } else if (k === 'mg') {
+    for (let a = 0; a < 9; a++) { const ang = -Math.PI * 0.6 + a / 8 * Math.PI * 1.2; const b = box(1.4, 0.7, 0.7, m.sand, Math.sin(ang) * 2.6, 0, Math.cos(ang) * 2.6); b.rotation.y = ang; }
+    box(0.3, 1, 0.3, m.dark, 0, 0, 0.6); const br = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.4, 8), m.dark); br.rotation.x = Math.PI / 2; br.position.set(0, 1.15, 1.6); g.add(br);
+  }
+  return g;
+}
+function previewMachine(kind) {
+  const c = ECON.CATALOG[kind];
+  try {
+    const vis = buildVis(c.type, 0, 1); vis.skin = c.skin || null;
+    addDetail(c.type, vis, TEAM_COL[0]); if (c.type !== 'tank') compact(vis.g, visRefs(vis)); realism(vis.g);
+    dressVis(c.type, vis, TEAM_COL[0]);
+    if (vis.flame) vis.flame.visible = false; if (vis.core) vis.core.visible = false;
+    return vis.g;
+  } catch (e) { const [hx, hz] = ECON.ext(kind, 0); return new THREE.Mesh(new THREE.BoxGeometry(hx * 2, 2.5, hz * 2), new THREE.MeshStandardMaterial({ color: B_COL[kind] })); }
+}
+// each item: its model, plus a footprint on the ground (white = selected, red = a bad spot)
 function builderGhosts() {
-  const G = builder.ghosts;
-  while (G.children.length) { const o = G.children.pop(); o.geometry && o.geometry.dispose(); }
-  const list = builder.hold ? [...builder.items, builder.hold] : builder.items;
+  const G = builder.ghosts, list = builder.hold ? [...builder.items, builder.hold] : builder.items;
+  for (const o of [...G.children]) if (!list.some(it => it.obj === o || it.foot === o)) G.remove(o);
   for (const it of list) {
-    const [hx, hz] = ECON.ext(it.k, it.r), y = Math.max(H(it.x, it.z), 0);
-    const bad = it.bad, sel = it === builder.sel || it === builder.hold;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, it.k === 'runway' || it.k === 'stand' || it.k === 'helipad' ? 1.2 : it.mid ? (it.k === 'ship' ? 10 : 3) : 8, hz * 2),
-      new THREE.MeshBasicMaterial({ color: bad ? 0xff4a3a : B_COL[it.k], transparent: true, opacity: sel ? 0.75 : 0.55, depthWrite: false }));
-    m.position.set(it.x, it.k === 'ship' ? 3 : y + 2, it.z); G.add(m);
-    const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: sel ? 0xffffff : 0x1d2020 }));
-    e.position.copy(m.position); G.add(e);
-    if (it.mid || it.k === 'stand' || it.k === 'helipad' || it.k === 'b2hangar' || it.k === 'mg') {   // which way the machine / aircraft / gun faces
-      const a = it.r * Math.PI / 2, ar = new THREE.ArrowHelper(new THREE.Vector3(Math.sin(a), 0, Math.cos(a)), new THREE.Vector3(it.x, y + 7, it.z), Math.max(hx, hz) + 6, 0xffffff, 5, 4);
-      G.add(ar);
-    }
+    if (!it.obj || it.objK !== it.k) { it.obj = it.mid ? previewMachine(it.k) : previewBuilding(it.k); it.objK = it.k; it.obj.traverse(o => { o.castShadow = true; }); G.add(it.obj); }
+    if (!it.foot) { it.foot = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false })); it.foot.rotation.x = -Math.PI / 2; G.add(it.foot); }
+    const [hx, hz] = ECON.ext(it.k, it.r), y = it.k === 'ship' ? 0 : Math.max(H(it.x, it.z), 0);
+    const ship = it.k === 'ship', machine = !!it.mid;
+    it.obj.position.set(it.x, ship ? 0 : y + (machine ? (ECON.CATALOG[it.k].type === 'tank' ? 0 : 0.35) : 0.05), it.z);
+    it.obj.rotation.set(0, it.r * Math.PI / 2, 0);
+    const sel = it === builder.sel || it === builder.hold;
+    it.foot.visible = sel || !!it.bad;
+    it.foot.scale.set(hx * 2 + 2, hz * 2 + 2, 1); it.foot.position.set(it.x, (ship ? 0 : y) + 0.4, it.z);
+    it.foot.material.color.setHex(it.bad ? 0xff3a2a : 0xffffff); it.foot.material.opacity = it.bad ? 0.45 : 0.22;
+    it.obj.traverse(o => { if (o.isMesh && o.material) { o.material.transparent = it === builder.hold; o.material.opacity = it === builder.hold ? 0.75 : 1; } });
   }
 }
 function builderFrame(dt) {
@@ -7999,31 +8047,70 @@ function builderMove(e) {
   if (cmdDrag) { const k = cmd.h / innerHeight * 1.2; cmd.tx -= (e.clientX - cmdDrag.x) * k; cmd.tz -= (e.clientY - cmdDrag.y) * k; cmdDrag = { x: e.clientX, y: e.clientY }; return; }
   const it = builder.hold; if (!it) return;
   const g = groundUnderMouse(); if (!g) return;
-  it.x = snap(g.x); it.z = snap(g.z); it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder);
+  const nx = snap(g.x), nz = snap(g.z); if (nx === it.x && nz === it.z) return;
+  it.x = nx; it.z = nz; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder);
 }
 function builderDown(e) {
   if (e.button === 2) { cmdDrag = { x: e.clientX, y: e.clientY }; return; }
   if (e.button !== 0) return;
+  pieClose();
   const g = groundUnderMouse(); if (!g) return;
   if (builder.hold) {                                   // put it down
     const it = builder.hold;
     if (it.bad) { builder.ui.say('Здесь нельзя: ' + it.bad); return; }
-    builder.items.push(it); builder.hold = null; builder.sel = it; builder.dirty = true;
-  } else {                                              // pick one up to move it
-    const hit = builder.items.find(it => { const [hx, hz] = ECON.ext(it.k, it.r); return Math.abs(g.x - it.x) < hx && Math.abs(g.z - it.z) < hz; });
+    delete it.from; builder.items.push(it); builder.hold = null; builder.sel = it; builder.dirty = true;
+  } else {                                              // an item under the cursor: the round menu
+    const hit = builder.items.find(it => { const [hx, hz] = ECON.ext(it.k, it.r); return Math.abs(g.x - it.x) < hx + 1 && Math.abs(g.z - it.z) < hz + 1; });
     builder.sel = hit || null;
-    if (hit) { builder.items = builder.items.filter(o => o !== hit); builder.hold = hit; hit.from = { x: hit.x, z: hit.z, r: hit.r }; }
+    if (hit) pieOpen(e.clientX, e.clientY, hit);
   }
   for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
   builderGhosts(); builder.ui.render(builder);
 }
+// the round menu (as in Blender's pie menus): move, turn left / right 90°, turn 180°, remove
+const pie = document.createElement('div'); pie.id = 'pie';
+pie.innerHTML = `<style>
+  #pie{position:fixed;z-index:40;width:0;height:0;display:none}#pie.on{display:block}
+  #pie .ring{position:absolute;left:-92px;top:-92px;width:184px;height:184px;border-radius:50%;border:2px solid rgba(255,255,255,.14);background:radial-gradient(circle,rgba(0,0,0,.28) 0 30%,rgba(0,0,0,0) 31%)}
+  #pie button{position:absolute;transform:translate(-50%,-50%);min-width:82px;padding:9px 10px;border-radius:20px;border:1px solid rgba(255,255,255,.16);background:rgba(22,25,27,.94);color:#e6e3da;font:700 11px Unbounded;cursor:pointer;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.4);transition:transform .08s,background .12s}
+  #pie button:hover{background:#e3a53c;color:#1a1a16;transform:translate(-50%,-50%) scale(1.07)}
+  #pie button.del:hover{background:#e0503f;color:#fff}
+  #pie .t{position:absolute;transform:translate(-50%,-50%);top:-132px;left:0;font:800 10px Unbounded;color:#e3a53c;text-shadow:0 1px 4px #000;white-space:nowrap;pointer-events:none}
+</style><div class="ring"></div><div class="t" id="pieT"></div>
+<button data-a="move" style="left:0;top:-92px">✥ Переместить</button>
+<button data-a="left" style="left:-104px;top:0">↺ 90°</button>
+<button data-a="right" style="left:104px;top:0">↻ 90°</button>
+<button data-a="flip" style="left:0;top:92px">⟲ 180°</button>
+<button data-a="del" class="del" style="left:82px;top:78px;min-width:0">✕</button>`;
+document.body.appendChild(pie);
+let pieIt = null;
+function pieOpen(x, y, it) {
+  pieIt = it; pie.style.left = x + 'px'; pie.style.top = y + 'px';
+  $('pieT').textContent = ECON.CATALOG[it.k].name; pie.classList.add('on');
+}
+function pieClose() { pie.classList.remove('on'); pieIt = null; }
+pie.addEventListener('mousedown', e => e.stopPropagation());
+pie.querySelectorAll('button').forEach(b => b.onclick = () => {
+  const it = pieIt; if (!it || !builder) return pieClose();
+  const a = b.dataset.a;
+  if (a === 'move') { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; builder.sel = it; }
+  else if (a === 'del') { builder.items = builder.items.filter(o => o !== it); builder.sel = null; if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); }
+  else { it.r = (it.r + (a === 'left' ? 1 : a === 'right' ? 3 : 2)) & 3; }
+  builder.dirty = true;
+  for (const o of builder.items) o.bad = bldSiteOk(o, builder.items);
+  if (builder.hold) builder.hold.bad = bldSiteOk(builder.hold, builder.items);
+  if (it.bad && a !== 'del' && a !== 'move') builder.ui.say('Так не помещается: ' + it.bad);
+  builderGhosts(); builder.ui.render(builder);
+  if (a === 'left' || a === 'right' || a === 'flip') { pieIt = it; return; }                 // keep turning
+  pieClose();
+});
 const builderApi = {
   take(id, kind, machine) { if (builder.hold) builderApi.cancel(); const g = groundUnderMouse() || { x: cmd.x, z: cmd.z }; builder.hold = { ...(machine ? { mid: id } : { id }), k: kind, x: snap(g.x), z: snap(g.z), r: 0 }; builder.hold.bad = bldSiteOk(builder.hold, builder.items); builderGhosts(); builder.ui.render(builder); },
   rotate() { const it = builder.hold || builder.sel; if (!it) return; if (builder.sel && !builder.hold) { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; } it.r = (it.r + 1) & 3; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder); },
-  remove() { const it = builder.hold || builder.sel; if (!it) return; builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
+  remove() { const it = builder.hold || builder.sel; if (!it) return; pieClose(); if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
   cancel() { const it = builder.hold; if (!it) return; builder.hold = null; if (it.from) { Object.assign(it, it.from); delete it.from; builder.items.push(it); it.bad = bldSiteOk(it, builder.items); } builderGhosts(); builder.ui.render(builder); },
   items: () => builder.items.map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
-  open: openBuilder, close: closeBuilder, active: () => !!builder,
+  open: openBuilder, close: closeBuilder, active: () => !!builder, hasBad: () => !!builder && (builder.items.some(i => i.bad) || !!builder.hold),
 };
 canvas.addEventListener('mousedown', e => { if (builder) { e.stopImmediatePropagation(); builderDown(e); } }, true);
 addEventListener('mousemove', e => { if (builder) { e.stopImmediatePropagation(); builderMove(e); } }, true);
@@ -8032,7 +8119,7 @@ addEventListener('keydown', e => {
   if (!builder || e.target.tagName === 'INPUT') return;
   if (e.code === 'KeyR') builderApi.rotate();
   if (e.code === 'Delete' || e.code === 'Backspace') builderApi.remove();
-  if (e.code === 'Escape') builderApi.cancel();
+  if (e.code === 'Escape') { pieClose(); builderApi.cancel(); }
 }, true);
 
 // ═══════════ ACCOUNT, SHOP, FRIENDS, LOBBY ARMY ═══════════

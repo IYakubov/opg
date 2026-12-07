@@ -46,8 +46,9 @@ export function initAccount(G) {
     #builderUI .pal{display:flex;flex-direction:column;gap:6px}#builderUI .pal button{margin:0;justify-content:space-between;padding:10px 12px;font-size:10px;text-transform:none;letter-spacing:.02em}
     #builderUI .tip{font-size:11px;color:var(--dim);line-height:1.5}#builderUI .bad{color:var(--red);font-size:12px;min-height:16px}
     #builderUI .row3{display:flex;gap:6px}#builderUI .row3 .btn{margin:0;padding:10px 4px;font-size:9px}
-    #toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);z-index:60;display:none;background:var(--panel);border:1px solid var(--acc);border-radius:14px;padding:14px 18px;max-width:92vw;text-align:center;font-size:13px}
-    #toast.on{display:block}#toast .row2{display:flex;gap:8px;margin-top:10px;justify-content:center}#toast .btn{margin:0;width:auto;padding:10px 16px;font-size:10px}
+    #toast{position:fixed;left:50%;top:14px;transform:translate(-50%,-140%);z-index:60;background:rgba(22,25,27,.97);border:1px solid var(--acc);border-radius:14px;padding:14px 18px;width:max-content;max-width:min(560px,92vw);text-align:center;font-size:13px;line-height:1.5;box-shadow:0 18px 50px rgba(0,0,0,.55);transition:transform .28s cubic-bezier(.2,.9,.3,1.2),opacity .2s;opacity:0;pointer-events:none}
+    #toast.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}#toast.err{border-color:var(--red)}#toast.ok{border-color:var(--green)}
+    #toast .ti{font:800 11px Unbounded;letter-spacing:.12em;text-transform:uppercase;margin-bottom:4px;color:var(--acc)}#toast.err .ti{color:var(--red)}#toast.ok .ti{color:var(--green)}#toast .row2{display:flex;gap:8px;margin-top:10px;justify-content:center}#toast .btn{margin:0;width:auto;padding:10px 16px;font-size:10px}
     #armyBox{margin-top:16px;text-align:left}#armyBox .cmdRow{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
     #armyBox .vbtn{border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--txt);border-radius:8px;padding:7px 10px;font:700 11px Unbounded;cursor:pointer}
     #armyBox .vbtn.mine{border-color:var(--acc)}#armyBox .vbtn.cmd{background:var(--acc);color:#1a1a16}
@@ -58,6 +59,7 @@ export function initAccount(G) {
     .resMoney{margin-top:10px;font:800 16px Unbounded}.resMoney.pos{color:var(--green)}.resMoney.neg{color:var(--red)}
   </style>`));
 
+  const tst = el(`<div id="toast"></div>`); document.body.appendChild(tst);
   // ── menu: sign in, then home ──
   const menuCard = document.querySelector('#menu .card');
   const authCard = el(`<div class="card" id="authCard">
@@ -82,7 +84,7 @@ export function initAccount(G) {
   const submit = async () => {
     $('aErr').textContent = '';
     const r = await call(authMode === 'login' ? 'login' : 'register', { name: $('aName').value, pass: $('aPass').value });
-    if (r.err) return $('aErr').textContent = r.err;
+    if (r.err) { $('aErr').textContent = ''; return notify(r.err); }
     token = r.token; try { localStorage.setItem('opg_tok', token); } catch (e) {}
     signedIn(r);
   };
@@ -94,11 +96,10 @@ export function initAccount(G) {
   const bar = el(`<div id="acctBar"><div><div class="who" id="acWho"></div><small id="acStats"></small></div><div style="text-align:right"><div class="bal" id="acBal"></div><small id="acLoan"></small></div></div>`);
   const btns = el(`<div class="acctBtns"><button class="btn ghost" id="goShop">Магазин и ангар</button><button class="btn ghost" id="goBase">Моя база</button><button class="btn ghost" id="goFriends">Друзья</button></div>`);
   const resume = el(`<div id="resumeBox"><button class="btn" id="resumeGo" style="width:100%"></button></div>`);
-  const top = el(`<div class="topList"><label>Самые богатые</label><div id="topList"></div></div>`);
   const out = el(`<div style="margin-top:14px;text-align:center"><button class="xbtn" id="acOut">Выйти из аккаунта</button></div>`);
   const sub = menuCard.querySelector('.sub');
   sub.after(bar); bar.after(btns); btns.after(resume);
-  menuCard.appendChild(top); menuCard.appendChild(out);
+  menuCard.appendChild(out);
 
   function renderBar() {
     if (!prof) return;
@@ -107,14 +108,10 @@ export function initAccount(G) {
     $('acBal').textContent = fmt(prof.balance); $('acBal').classList.toggle('neg', prof.balance < 0);
     $('acLoan').textContent = prof.loan > 0 ? 'кредит ' + fmt(prof.loan) : prof.machines.length + ' машин';
   }
-  async function loadTop() {
-    const r = await call('top'); if (!r.top) return;
-    $('topList').innerHTML = r.top.map((t, i) => `<div class="r ${prof && t.name === prof.username ? 'me' : ''}"><span>${i + 1}. ${esc(t.name)}</span><b>${fmt(t.worth)}</b></div>`).join('') || '<div class="r">пока никого</div>';
-  }
   function signedIn(r) {
     prof = r.profile;
     authCard.style.display = 'none'; menuCard.style.display = '';
-    renderBar(); loadTop();
+    renderBar();
     if (r.battle) {
       $('resumeBox').style.display = 'block';
       $('resumeGo').textContent = (r.battle.state === 'playing' ? 'Вернуться в бой «' : 'Вернуться в игру «') + r.battle.title + '»';
@@ -123,7 +120,7 @@ export function initAccount(G) {
     const code = (new URLSearchParams(location.search).get('code') || '').replace(/\D/g, '');
     if (code.length === 6 && !r.battle && !G.myId()) socket.emit('join', { code }, j => { if (j.ok) G.joined(j); else $('err').textContent = j.err; });
   }
-  $('resumeGo').onclick = async () => { const r = await call('resume'); if (r.ok) { $('resumeBox').style.display = 'none'; G.joined(r); } else { $('err').textContent = r.err || 'Бой уже закончился'; $('resumeBox').style.display = 'none'; } };
+  $('resumeGo').onclick = async () => { const r = await call('resume'); if (r.ok) { $('resumeBox').style.display = 'none'; G.joined(r); } else { notify(r.err || 'Бой уже закончился'); $('resumeBox').style.display = 'none'; } };
   $('acOut').onclick = async () => { await call('logout', { token }); try { localStorage.removeItem('opg_tok'); } catch (e) {} location.href = location.pathname; };
   socket.on('connect', async () => {
     if (!token) return;
@@ -143,7 +140,7 @@ export function initAccount(G) {
   let shopTab = 'm';
   shop.querySelectorAll('.stabs button').forEach(b => b.onclick = () => { shopTab = b.dataset.t; shop.querySelectorAll('.stabs button').forEach(x => x.classList.toggle('on', x === b)); renderShop(); });
   const own = k => prof.machines.filter(m => m.kind === k).length + prof.buildings.filter(b => b.kind === k).length;
-  const say = (t, ok) => { $('shMsg').textContent = t || ''; $('shMsg').classList.toggle('ok', !!ok); };
+  const say = (t, ok) => { $('shMsg').textContent = ''; if (t) notify(t, ok ? 'ok' : 'err'); };
   function renderShop() {
     if (!prof) return;
     $('shBal').innerHTML = `Баланс: <b style="color:var(--acc)">${fmt(prof.balance)}</b>` + (prof.loan > 0 ? ` · кредит ${fmt(prof.loan)} (гасится из заработка)` : '') + ` · продажа — ${Math.round(E.SELL_RATE * 100)}% цены`;
@@ -168,7 +165,9 @@ export function initAccount(G) {
           <button class="xbtn" data-sellb="${b.id}">Продать ${fmt(E.CATALOG[b.kind].price * E.SELL_RATE)}</button></div>`).join('') || '<div class="hg">Нет построек</div>'}</div>
         ${prof.balance < E.LOAN && prof.loan <= 0 ? `<div style="height:14px"></div><button class="btn" id="takeLoan">Взять кредит до ${fmt(E.LOAN)} (без процентов)</button>` : ''}`;
       body.querySelectorAll('[data-share]').forEach(b => b.onchange = async () => { const r = await call('share', { id: +b.dataset.share, on: b.checked }); if (r.profile) prof = r.profile; });
-      const sellIt = (what, id, name) => async () => { if (!confirm('Продать ' + name + ' за 80% цены?')) return; const r = await call('sell', { what, id }); if (r.err) return say(r.err); prof = r.profile; say('Продано', true); renderShop(); renderBar(); };
+      const sellIt = (what, id, name) => async () => {
+        const price = E.CATALOG[(what === 'machine' ? prof.machines : prof.buildings).find(x => x.id === id).kind].price;
+        if (!await ask(`Продать <b>${esc(name)}</b> за <b>${fmt(price * E.SELL_RATE)}</b>?<br><small style="color:var(--dim)">Цена покупки ${fmt(price)} — вы теряете ${Math.round((1 - E.SELL_RATE) * 100)}% (${fmt(price * (1 - E.SELL_RATE))}).</small>`, 'Продать', 'Отмена', 'Продажа')) return; const r = await call('sell', { what, id }); if (r.err) return say(r.err); prof = r.profile; say('Продано', true); renderShop(); renderBar(); };
       body.querySelectorAll('[data-sellm]').forEach(b => { const m = prof.machines.find(x => x.id === +b.dataset.sellm); b.onclick = sellIt('machine', m.id, E.CATALOG[m.kind].name); });
       body.querySelectorAll('[data-sellb]').forEach(b => { const m = prof.buildings.find(x => x.id === +b.dataset.sellb); b.onclick = sellIt('building', m.id, E.CATALOG[m.kind].name); });
       const ln = $('takeLoan'); if (ln) ln.onclick = async () => { const r = await call('loan'); if (r.err) return say(r.err); prof = r.profile; say('Кредит выдан', true); renderShop(); renderBar(); };
@@ -181,7 +180,7 @@ export function initAccount(G) {
   // ── base builder panel (the 3D view is the game's) ──
   const bui = el(`<div id="builderUI"><h3>Моя база</h3>
     <div class="maps2" id="bMaps"></div>
-    <div class="tip">Ставьте купленные постройки на свою половину карты. ПКМ — двигать карту, колесо — масштаб, клик по постройке — взять, <b>R</b> — повернуть, <b>Del</b> — убрать, <b>Esc</b> — отменить. Площадка выравнивается; слишком крутые склоны и вода не годятся. Синяя база — зеркальная копия, поэтому место проверяется на обеих сторонах.</div>
+    <div class="tip">Ставьте купленные постройки на свою половину карты. ПКМ — двигать карту, колесо — масштаб. <b>Клик по постройке или машине</b> — круговое меню: переместить, повернуть на 90° влево/вправо, на 180°, убрать. <b>Esc</b> — отменить. Площадка выравнивается; слишком крутые склоны и вода не годятся. Синяя база — зеркальная копия, поэтому место проверяется на обеих сторонах.</div>
     <label>Постройки — не размещены</label><div class="pal" id="bPal"></div>
     <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
     <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
@@ -214,10 +213,10 @@ export function initAccount(G) {
       const nm = b.items.filter(i => i.mid).length;
       $('bInfo').innerHTML = (nm ? `Расставлено техники: ${nm}. ` : 'Техника не расставлена — в бой пойдёт вся, на стандартных местах. ') + `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
     },
-    say(t) { $('bBad').textContent = t; },
+    say(t) { if (t && t !== 'Сохранено') notify(t); else if (t) notify('Расстановка сохранена', 'ok'); },
   };
-  function switchMap(m) {
-    if (B.active() && dirty() && !confirm('Изменения на этой карте не сохранены. Перейти?')) return;
+  async function switchMap(m) {
+    if (B.active() && dirty() && !await ask('Изменения на этой карте не сохранены. Перейти на другую карту?', 'Перейти', 'Остаться')) return;
     bMap = m; B.close(); B.open(m, prof, bui_api);
   }
   const norm = list => JSON.stringify(list.map(it => (it.mid ? 'm' + it.mid : 'b' + it.id) + ':' + it.x + ',' + it.z + ',' + it.r).sort());
@@ -225,9 +224,9 @@ export function initAccount(G) {
   $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; B.open(bMap, prof, bui_api); };
   $('bRot').onclick = () => B.rotate();
   $('bDel').onclick = () => B.remove();
-  $('bSave').onclick = async () => { const r = await call('layoutSave', { map: bMap, items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };
-  $('bStd').onclick = async () => { if (!confirm('Расставить ваши постройки как на стандартной базе?')) return; const r = await call('layoutReset', { map: bMap }); if (r.err) return bui_api.say(r.err); prof = r.profile; B.close(); B.open(bMap, prof, bui_api); };
-  $('bExit').onclick = () => { if (dirty() && !confirm('Выйти без сохранения?')) return; B.close(); bui.classList.remove('on'); G.showScreen('menu'); renderBar(); };
+  $('bSave').onclick = async () => { if (B.hasBad()) return bui_api.say('Сначала переставьте то, что отмечено красным'); const r = await call('layoutSave', { map: bMap, items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };
+  $('bStd').onclick = async () => { if (!await ask('Расставить ваши постройки как на стандартной базе? Расстановка на этой карте заменится.', 'Расставить', 'Отмена')) return; const r = await call('layoutReset', { map: bMap }); if (r.err) return bui_api.say(r.err); prof = r.profile; B.close(); B.open(bMap, prof, bui_api); };
+  $('bExit').onclick = async () => { if (dirty() && !await ask('Выйти без сохранения? Изменения пропадут.', 'Выйти', 'Остаться')) return; B.close(); bui.classList.remove('on'); G.showScreen('menu'); renderBar(); };
 
   // ── friends ──
   const fr = el(`<div class="pscreen" id="friendsP"><div class="card">
@@ -245,24 +244,38 @@ export function initAccount(G) {
   }
   $('goFriends').onclick = () => { fr.classList.add('on'); $('frMsg').textContent = ''; renderFriends(); };
   $('frClose').onclick = () => fr.classList.remove('on');
-  $('frAdd').onclick = async () => { const r = await call('friendAdd', { name: $('frName').value }); $('frMsg').classList.toggle('ok', !r.err); $('frMsg').textContent = r.err || (r.accepted ? 'Теперь вы друзья' : 'Запрос отправлен'); $('frName').value = ''; renderFriends(); };
+  $('frAdd').onclick = async () => { const r = await call('friendAdd', { name: $('frName').value }); notify(r.err || (r.accepted ? 'Теперь вы друзья' : 'Запрос отправлен'), r.err ? 'err' : 'ok'); $('frName').value = ''; renderFriends(); };
   socket.on('friendPing', d => { if (fr.classList.contains('on')) renderFriends(); if (d && d.from) toast(`<b>${esc(d.from)}</b> хочет добавить вас в друзья`, [['Открыть', () => $('goFriends').click()]]); });
 
   // ── toasts: friend requests, invitations ──
-  const tst = el(`<div id="toast"></div>`); document.body.appendChild(tst);
-  function toast(html, actions = [], ms = 15000) {
-    tst.innerHTML = html + (actions.length ? `<div class="row2">${actions.map((a, i) => `<button class="btn ${i ? 'ghost' : ''}" data-i="${i}">${a[0]}</button>`).join('')}<button class="btn ghost" data-x="1">✕</button></div>` : '');
-    tst.classList.add('on');
-    tst.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { tst.classList.remove('on'); actions[+b.dataset.i][1](); });
-    const x = tst.querySelector('[data-x]'); if (x) x.onclick = () => tst.classList.remove('on');
-    clearTimeout(toastT); toastT = setTimeout(() => tst.classList.remove('on'), ms);
+  // the game's pop-up from the top: a message, an error, or a question with buttons
+  let toastDone = null;
+  function toast(html, actions = [], ms = 15000, kind = '', title = '') {
+    if (toastDone) { const f = toastDone; toastDone = null; f(); }
+    tst.className = kind;
+    tst.innerHTML = (title ? `<div class="ti">${title}</div>` : '') + html + (actions.length ? `<div class="row2">${actions.map((a, i) => `<button class="btn ${i ? 'ghost' : ''}" data-i="${i}">${a[0]}</button>`).join('')}${actions.noX ? '' : '<button class="btn ghost" data-x="1">✕</button>'}</div>` : '');
+    void tst.offsetWidth; tst.classList.add('on');
+    tst.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { toastDone = null; tst.classList.remove('on'); actions[+b.dataset.i][1](); });
+    const x = tst.querySelector('[data-x]'); if (x) x.onclick = () => { tst.classList.remove('on'); if (toastDone) { const f = toastDone; toastDone = null; f(); } };
+    clearTimeout(toastT); toastT = setTimeout(() => { tst.classList.remove('on'); if (toastDone) { const f = toastDone; toastDone = null; f(); } }, ms);
   }
+  const notify = (text, kind = 'err', title) => toast(esc(text), [], kind === 'err' ? 6000 : 3500, kind, title || (kind === 'err' ? 'Внимание' : kind === 'ok' ? 'Готово' : ''));
+  // a yes / no question in the pop-up; resolves false if it is closed or times out
+  function ask(html, yes = 'Да', no = 'Отмена', title = 'Подтвердите') {
+    return new Promise(res => {
+      const acts = [[yes, () => res(true)], [no, () => res(false)]]; acts.noX = true;
+      toast(html, acts, 20000, '', title); toastDone = () => res(false);
+    });
+  }
+  window.gameNotify = notify;
+  // the menu's old error line: whatever lands there pops up instead
+  new MutationObserver(() => { const e = $('err'); if (e.textContent) { const t = e.textContent; e.textContent = ''; notify(t); } }).observe($('err'), { childList: true, characterData: true, subtree: true });
   socket.on('invite', d => {
     if (G.myId() && G.room() && G.room().code === d.code) return;
     const what = d.team === null ? 'на бой' : 'в свою команду';
     toast(`<b>${esc(d.from)}</b> зовёт вас ${what}: «${esc(d.title)}»`, [['Принять', () => {
-      if (G.myId()) return alert('Сначала выйдите из текущей игры');
-      socket.emit('join', { code: d.code, team: d.team }, j => { if (j.ok) G.joined(j); else alert(j.err); });
+      if (G.myId()) return notify('Сначала выйдите из текущей игры');
+      socket.emit('join', { code: d.code, team: d.team }, j => { if (j.ok) G.joined(j); else notify(j.err); });
     }]], 30000);
   });
 
@@ -272,7 +285,7 @@ export function initAccount(G) {
   lobbyCard.querySelector('.teams').after(army);
   socket.on('pool', p => { pool = p; renderArmy(); });
   socket.on('room', () => setTimeout(renderArmy, 0));
-  socket.on('startErr', e => { const m = army.querySelector('.msg'); if (m) m.textContent = e; else alert(e); });
+  socket.on('startErr', e => notify(e, 'err', 'Бой не начался'));
   function renderArmy() {
     const room = G.room(), me = G.me();
     if (!room || !me || room.state !== 'lobby') { army.innerHTML = ''; return; }
@@ -298,7 +311,7 @@ export function initAccount(G) {
       if (sel.has(id)) sel.delete(id); else sel.add(id);
       socket.emit('setArmy', [...sel]);
     });
-    const inv = async team => { const r = await call('invite', { name: $('invName').value, team }); $('invMsg').classList.toggle('ok', !r.err); $('invMsg').textContent = r.err || 'Приглашение отправлено'; };
+    const inv = async team => { const r = await call('invite', { name: $('invName').value, team }); notify(r.err || 'Приглашение отправлено', r.err ? 'err' : 'ok'); };
     $('invMine').onclick = () => inv('mine'); $('invEnemy').onclick = () => inv('enemy');
   }
 
@@ -309,7 +322,7 @@ export function initAccount(G) {
   pcard.appendChild(sur); pcard.appendChild(note);
   const updPause = () => { const r = G.room(), me = G.me(); const on = r && me && r.state === 'playing'; sur.style.display = on && (r.cmd || [])[me.team] === G.myId() ? '' : 'none'; note.style.display = on ? '' : 'none'; };
   socket.on('room', updPause); new MutationObserver(updPause).observe($('pause'), { attributes: true, attributeFilter: ['class'] });
-  sur.onclick = () => { if (confirm('Сдаться? Бой закончится, победит противник.')) socket.emit('surrender'); };
+  sur.onclick = async () => { if (await ask('Сдаться? Бой закончится, победит противник.', 'Сдаться', 'Отмена')) socket.emit('surrender'); };
 
   // a side ran away: its machines are still out there
   socket.on('fled', d => {
