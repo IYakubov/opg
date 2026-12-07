@@ -7955,6 +7955,11 @@ function openBuilder(map, prof, ui) {
   const side = builderSide, key = map + (side ? '@1' : '');
   const src = prof.layouts[key] || (side ? ECON.mirror(prof.layouts[map] || []) : []);
   builder = { map, key, prof, ui, side, items: src.map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
+  // machines without a place of their own stand where the battle would put them (as in the battle)
+  { const placed = new Set(builder.items.filter(i => i.mid).map(i => i.mid));
+    const rest = prof.machines.filter(m => ECON.CATALOG[m.kind].place && !placed.has(m.id) && !m.battle);
+    const spots = ECON.autoSpots(side, map, builder.items.filter(i => i.id), builder.items.filter(i => i.mid).map(i => ({ x: i.x, z: i.z })), rest.map(m => m.kind));
+    rest.forEach((m, i) => { const p = spots[i]; if (!p) return; const r = Math.round(((p.yaw % TAU) + TAU) % TAU / (Math.PI / 2)) & 3; builder.items.push({ mid: m.id, k: m.kind, x: Math.round(p.x), z: Math.round(p.z), r, auto: true }); }); }
   BLD = [[], []]; applyMap(map); buildWorld(4242); worldSeed = null;
   scene.add(builder.ghosts);
   cmd.tx = cmd.x = (builder.side ? 1180 : -1180); cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
@@ -7964,7 +7969,9 @@ function openBuilder(map, prof, ui) {
 function closeBuilder() {
   if (!builder) return;
   pieClose();
-  scene.remove(builder.ghosts); builder = null; BLD = null;
+  scene.remove(builder.ghosts); builder = null;
+  if (inGame) return;                                           // a battle started meanwhile: its world stays
+  BLD = null;
   if (world) { scene.remove(world.group); world = null; }       // the menu backdrop is rebuilt with the standard plan
 }
 // ── what the player sees: the real buildings and machines (made once per item, then only moved and turned) ──
@@ -8114,6 +8121,7 @@ pie.addEventListener('mousedown', e => e.stopPropagation());
 pie.querySelectorAll('button').forEach(b => b.onclick = () => {
   const it = pieIt; if (!it || !builder) return pieClose();
   const a = b.dataset.a;
+  delete it.auto;
   if (a === 'move') { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; builder.sel = it; }
   else if (a === 'del') { builder.items = builder.items.filter(o => o !== it); builder.sel = null; if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); }
   else it.r = (it.r + (a === 'flip' ? 2 : a === 'left' ? 1 : 3)) & 3;
@@ -8131,6 +8139,7 @@ const builderApi = {
   remove() { const it = builder.hold || builder.sel; if (!it) return; pieClose(); if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
   cancel() { const it = builder.hold; if (!it) return; builder.hold = null; if (it.from) { Object.assign(it, it.from); delete it.from; builder.items.push(it); it.bad = bldSiteOk(it, builder.items); } builderGhosts(); builder.ui.render(builder); },
   items: () => builder.items.map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
+  ownItems: () => builder.items.filter(it => !it.auto).map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
   // «Расставить случайно»: every machine somewhere on the player's side of the map (ships on the water); buildings
   // not placed yet go down too — aircraft spots (stands, helipads, B-2 hangars) close to the runway
   randomize() {

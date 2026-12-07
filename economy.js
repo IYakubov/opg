@@ -63,6 +63,28 @@ function overlaps(items, gap = 2) {
 }
 // machines with a start spot of their own (aircraft start on their stands, pads and hangars)
 const PLACEABLE = Object.keys(CATALOG).filter(k => CATALOG[k].place);
-const api = { PLACEABLE, MAPS, CATALOG, STANDARD_ARMY, STARTER_MACHINES, STARTER_BUILDINGS, START_BALANCE, SELL_RATE, PAY_RATE, BOT_RATE, LOAN, fmt, defaultLayout, ext, TERRITORY, inTerritory, overlaps, sideOf, mapOf, inSide, mirror };
+// where machines without a place of their own start (left side's plan; the right side is its mirror)
+const GROUND_SPOTS = { tank: [[-1110, -10], [-1110, 25], [-1110, 60], [-1070, 5], [-1070, 45]], jeep: [[-1170, 150], [-1150, 165], [-1130, 180]], l9: [[-1110, 200]],
+  moto: [[-1235, 75], [-1235, 90]], harley: [[-1235, 105]], drone: [[-1185, 14], [-1185, 22]] };
+const SHIP_SPOTS = [[-1260, 560], [-1150, 590], [-1370, 545], [-1040, 610], [-1480, 540], [-930, 625]];
+function* extraSpots() { for (let row = 0; ; row++) for (let col = 0; col < 4; col++) yield [-1290 + col * 15, 135 + row * 15]; }
+// the automatic place of each machine in `list` (kinds, in order) on a side: {x, z, yaw} in map coordinates
+function autoSpots(side, map, base, taken, list) {
+  const cnt = {}, extra = extraSpots(), out = [], isle = map === 'ice' || map === 'storm';
+  const W = (x, z, yaw) => side ? { x: -x, z, yaw: -yaw } : { x, z, yaw };
+  const inB = (b, x, z, m) => { const [hx, hz] = ext(b.k, b.r); return Math.abs(x - b.x) < hx + m && Math.abs(z - b.z) < hz + m; };
+  const free = p => !base.some(b => inB(b, p.x, p.z, 5)) && !taken.some(q => Math.hypot(q.x - p.x, q.z - p.z) < 9);
+  for (const k of list) {
+    cnt[k] = (cnt[k] || 0) + 1;
+    if (k === 'ship') { if (map === 'storm') { out.push(null); continue; } const p = SHIP_SPOTS[(cnt.ship - 1) % SHIP_SPOTS.length]; out.push(W(p[0], p[1] + Math.floor((cnt.ship - 1) / SHIP_SPOTS.length) * 60 + (side && isle ? 260 : 0), 0.25)); continue; }
+    if (!GROUND_SPOTS[k]) { out.push(null); continue; }
+    const p = GROUND_SPOTS[k][cnt[k] - 1];
+    let sp = p ? W(p[0], p[1], Math.PI / 2) : null;
+    while (!sp || !free(sp)) { const q = extra.next().value; sp = W(q[0], q[1], Math.PI / 2); }
+    taken = [...taken, sp]; out.push(sp);
+  }
+  return out;
+}
+const api = { PLACEABLE, autoSpots, MAPS, CATALOG, STANDARD_ARMY, STARTER_MACHINES, STARTER_BUILDINGS, START_BALANCE, SELL_RATE, PAY_RATE, BOT_RATE, LOAN, fmt, defaultLayout, ext, TERRITORY, inTerritory, overlaps, sideOf, mapOf, inSide, mirror };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ECON = api;
 })(typeof window !== 'undefined' ? window : globalThis);

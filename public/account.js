@@ -190,6 +190,7 @@ export function initAccount(G) {
     <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
     <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
     <div class="bad" id="bBad"></div>
+    <button class="btn" id="bSaveExit" style="margin:0;display:none;background:var(--green)">Сохранить и выйти в лобби</button>
     <div class="col4"><button class="btn ghost" id="bRot">Повернуть</button><button class="btn ghost" id="bDel">Убрать</button><button class="btn" id="bSave">Сохранить</button><button class="btn ghost" id="bStd">Стандарт</button></div>
     <button class="btn ghost" id="bRand" style="margin:0">🎲 Расставить случайно</button>
     <button class="btn ghost" id="bExit" style="margin:0">Выйти</button>
@@ -233,16 +234,26 @@ export function initAccount(G) {
   }
   const norm = list => JSON.stringify(list.map(it => (it.mid ? 'm' + it.mid : 'b' + it.id) + ':' + it.x + ',' + it.z + ',' + it.r).sort());
   const saved = () => prof.layouts[B.key()] || (bSide ? E.mirror(prof.layouts[bMap] || []) : []);
-  const dirty = () => norm(B.items()) !== norm(saved()) || (bSide && !prof.layouts[B.key()]);
+  const dirty = () => norm(B.ownItems()) !== norm(saved()) || (bSide && !prof.layouts[B.key()]);
   $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; bSide = 0; B.side(0); B.open(bMap, prof, bui_api); };
   let bSide = 0;
   $('bSide').querySelectorAll('button').forEach(b => b.onclick = () => switchMap(bMap, +b.dataset.s));
   $('bRot').onclick = () => B.rotate();
   $('bRand').onclick = () => { const miss = B.randomize(); notify(miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Техника расставлена случайно — не забудьте сохранить', miss ? 'err' : 'ok'); };
   $('bDel').onclick = () => B.remove();
-  $('bSave').onclick = async () => { if (B.hasBad()) return bui_api.say('Сначала переставьте то, что отмечено красным'); const r = await call('layoutSave', { map: B.key(), items: B.items() }); if (r.err) return bui_api.say(r.err); prof = r.profile; bui_api.say('Сохранено'); setTimeout(() => bui_api.say(''), 1500); };
+  const saveBase = async () => { if (B.hasBad()) { bui_api.say('Сначала переставьте то, что отмечено красным'); return false; } const r = await call('layoutSave', { map: B.key(), items: B.items() }); if (r.err) { bui_api.say(r.err); return false; } prof = r.profile; return true; };
+  $('bSave').onclick = async () => { if (await saveBase()) bui_api.say('Сохранено'); };
+  // opened from the lobby: «Сохранить и выйти» goes back to the lobby
+  let fromLobby = false;
+  const closeBase = () => { B.close(); bui.classList.remove('on'); $('bSaveExit').style.display = 'none'; $('bMaps').style.display = $('bSide').style.display = ''; if (fromLobby && G.room()) { fromLobby = false; G.showScreen('lobby'); renderArmy(); } else { fromLobby = false; G.showScreen('menu'); renderBar(); } };
+  $('bSaveExit').onclick = async () => { if (await saveBase()) { notify('Расстановка сохранена', 'ok'); closeBase(); } };
+  function openBaseFor(map, side, lobby) {
+    fromLobby = !!lobby; bMap = map; bSide = side; G.showScreen(null); bui.classList.add('on');
+    $('bSaveExit').style.display = lobby ? '' : 'none'; $('bMaps').style.display = $('bSide').style.display = lobby ? 'none' : '';     // the battle's map and side
+    B.side(side); B.open(map, prof, bui_api);
+  }
   $('bStd').onclick = async () => { if (!await ask('Расставить ваши постройки как на стандартной базе? Расстановка на этой карте заменится.', 'Расставить', 'Отмена')) return; const r = await call('layoutReset', { map: B.key() }); if (r.err) return bui_api.say(r.err); prof = r.profile; B.close(); B.open(bMap, prof, bui_api); };
-  $('bExit').onclick = async () => { if (dirty() && !await ask('Выйти без сохранения? Изменения пропадут.', 'Выйти', 'Остаться')) return; B.close(); bui.classList.remove('on'); G.showScreen('menu'); renderBar(); };
+  $('bExit').onclick = async () => { if (dirty() && !await ask('Выйти без сохранения? Изменения пропадут.', 'Выйти', 'Остаться')) return; closeBase(); };
 
   // ── friends ──
   const fr = el(`<div class="pscreen" id="friendsP"><div class="card">
@@ -302,7 +313,46 @@ export function initAccount(G) {
   socket.on('pool', p => { pool = p; renderArmy(); });
   socket.on('room', () => setTimeout(renderArmy, 0));
   socket.on('startErr', e => notify(e, 'err', 'Бой не начался'));
+  // machines without a place on the battle's map and side
+  const unplaced = (map, side) => {
+    const key = map + (side ? '@1' : ''), lay = prof.layouts[key] || (side ? E.mirror(prof.layouts[map] || []) : []);
+    const placed = new Set(lay.filter(i => i.mid).map(i => i.mid));
+    return prof.machines.filter(m => E.CATALOG[m.kind].place && !placed.has(m.id) && !m.battle);
+  };
+  const askedFor = new Set();
+  const arr = el(`<div class="pscreen" id="arrange"><div class="card" style="width:min(720px,95vw)">
+    <h2>Техника не расставлена</h2><div class="sub2" id="arSub"></div>
+    <div class="items" id="arList" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr))"></div>
+    <div class="col4" style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
+      <button class="btn" id="arSelf" style="margin:0">Расставлю сам</button>
+      <button class="btn ghost" id="arRand" style="margin:0">🎲 Расставить случайно</button>
+      <button class="btn ghost" id="arLater" style="margin:0">Позже</button></div></div></div>`);
+  document.body.appendChild(arr);
+  function checkArrange() {
+    const room = G.room(), me = G.me();
+    if (!prof || !room || !me || room.state !== 'lobby' || B.active() || arr.classList.contains('on')) return;
+    const side = me.team, key = room.code + ':' + room.map + ':' + side;
+    if (askedFor.has(key)) return;
+    const list = unplaced(room.map, side); if (!list.length) return;
+    askedFor.add(key);
+    const by = {}; for (const m of list) by[m.kind] = (by[m.kind] || 0) + 1;
+    const mapName = (G.MAP_LIST.find(m => m.id === room.map) || {}).name || room.map;
+    $('arSub').innerHTML = `Карта «${esc(mapName)}», ваша сторона — <b>${side ? 'правая' : 'левая'}</b>. Эти машины ещё не стоят на своих местах:`;
+    $('arList').innerHTML = Object.entries(by).map(([k, n]) => `<div class="item"><img class="ic" src="thumbs/${k}.webp?v=1" alt=""><div class="nm">${E.CATALOG[k].name}</div><div class="pr">×${n}</div></div>`).join('');
+    arr.classList.add('on');
+    $('arSelf').onclick = () => { arr.classList.remove('on'); openBaseFor(room.map, side, true); };
+    $('arRand').onclick = async () => {
+      arr.classList.remove('on'); notify('Расставляем технику…', 'info', '');
+      openBaseFor(room.map, side, true); bui.classList.remove('on');
+      await new Promise(r => setTimeout(r, 60));
+      const miss = B.randomize(); const ok = await saveBase(); closeBase();
+      notify(!ok ? 'Не получилось расставить' : miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Техника расставлена случайно', ok && !miss ? 'ok' : 'err');
+    };
+    $('arLater').onclick = () => arr.classList.remove('on');
+  }
+  socket.on('matchStart', () => { arr.classList.remove('on'); if (B.active()) { B.close(); bui.classList.remove('on'); fromLobby = false; } });
   function renderArmy() {
+    setTimeout(checkArrange, 0);
     const room = G.room(), me = G.me();
     if (!room || !me || room.state !== 'lobby') { army.innerHTML = ''; return; }
     const team = me.team, mates = room.players.filter(p => p.team === team && !p.bot);

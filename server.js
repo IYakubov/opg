@@ -88,10 +88,6 @@ function iceBlueSpot(type, x, z, skin) {
 // ── armies and bases ──
 // a team's base: the commander's saved layout for the map (red frame), placed on the team's side (blue = mirror in x)
 // ground machines without a set place park in rows behind the barracks
-const GROUND_SPOTS = { tank: [[-1110, -10], [-1110, 25], [-1110, 60], [-1070, 5], [-1070, 45]], jeep: [[-1170, 150], [-1150, 165], [-1130, 180]], l9: [[-1110, 200]],
-  moto: [[-1235, 75], [-1235, 90]], harley: [[-1235, 105]], drone: [[-1185, 14], [-1185, 22]] };
-const SHIP_SPOTS = [[-1260, 560], [-1150, 590], [-1370, 545], [-1040, 610], [-1480, 540], [-930, 625]];
-function* extraSpots() { for (let row = 0; ; row++) for (let col = 0; col < 4; col++) yield [-1290 + col * 15, 135 + row * 15]; }
 const inside = (b, x, z, m) => { const [hx, hz] = E.ext(b.k, b.r); return Math.abs(x - b.x) < hx + m && Math.abs(z - b.z) < hz + m; };
 // build the battle's vehicles: per team a list of { kind, mid, owner } and a base (red frame)
 function buildForces(r, forces) {
@@ -100,11 +96,10 @@ function buildForces(r, forces) {
     const F = forces[team], base = F.base;                         // map coordinates, on this team's side
     bases[team] = base.map(b => ({ id: b.id || null, k: b.k, x: b.x, z: b.z, r: b.r }));
     const spots = { stand: base.filter(b => b.k === 'stand'), helipad: base.filter(b => b.k === 'helipad'), b2hangar: base.filter(b => b.k === 'b2hangar') };
-    const used = { stand: 0, helipad: 0, b2hangar: 0 }, cnt = {}, extra = extraSpots();
+    const used = { stand: 0, helipad: 0, b2hangar: 0 }, cnt = {};
     const taken = F.army.filter(m => m.start).map(m => m.start);
-    const W = (x, z, yaw) => team ? { x: -x, z, yaw: -yaw } : { x, z, yaw };   // a default place (left side's plan) on this side
-    const free = p => !base.some(b => inside(b, p.x, p.z, 5)) && !taken.some(q => Math.hypot(q.x - p.x, q.z - p.z) < 9);
-    const isle = r.map === 'ice' || r.map === 'storm';
+    const autoList = F.army.filter(m => !m.start && E.CATALOG[m.kind] && E.CATALOG[m.kind].place);
+    const autos = new Map(E.autoSpots(team, r.map, base, taken, autoList.map(m => m.kind)).map((p, i) => [autoList[i], p]));
     for (const m of F.army) {
       const c = E.CATALOG[m.kind]; if (!c) continue;
       if (m.kind === 'ship' && r.map === 'storm') continue;              // no sea on Ночной шторм
@@ -113,12 +108,7 @@ function buildForces(r, forces) {
       const spotKind = m.kind === 'jet' ? 'stand' : m.kind === 'heli' ? 'helipad' : m.kind === 'b2' ? 'b2hangar' : null;
       if (spotKind) { const b = spots[spotKind][used[spotKind]++]; if (!b) continue; sp = { x: b.x, z: b.z, yaw: b.r * Math.PI / 2 }; }
       else if (m.start) sp = { x: m.start.x, z: m.start.z, yaw: m.start.r * Math.PI / 2 };
-      else if (m.kind === 'ship') { const p = SHIP_SPOTS[(cnt.ship - 1) % SHIP_SPOTS.length]; sp = W(p[0], p[1] + Math.floor((cnt.ship - 1) / SHIP_SPOTS.length) * 60 + (team && isle ? 260 : 0), 0.25); }
-      else {
-        const list = GROUND_SPOTS[m.kind] || [], p = list[cnt[m.kind] - 1];
-        sp = p ? W(p[0], p[1], Math.PI / 2) : null;
-        while (!sp || !free(sp)) { const q = extra.next().value; sp = W(q[0], q[1], Math.PI / 2); }
-      }
+      else { sp = autos.get(m); if (!sp) continue; }
       const vid = `${team}${m.kind}${cnt[m.kind]}`;
       vs.push({ vid, team, type: c.type, skin: c.skin || null, n: cnt[m.kind], hp: SKIN_HP[c.skin] || HP[c.type], max: SKIN_HP[c.skin] || HP[c.type], alive: true, driver: null, ammo: 0, spent: false,
         spawn: sp, st: null, respawnAt: 0, lastHitBy: null, lastHitAt: 0, kind: m.kind, mid: m.mid || null, owner: m.owner || null });
