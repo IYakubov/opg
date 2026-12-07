@@ -6,16 +6,16 @@ const MAPS = ['valley', 'ice', 'storm'];
 const M = 1e6;
 // real-world prices (see the design doc for sources); cat: machine | building
 const CATALOG = {
-  ship:     { cat: 'machine', name: 'Эсминец', price: 2500 * M, type: 'ship' },
+  ship:     { cat: 'machine', name: 'Эсминец', price: 2500 * M, type: 'ship' , hx: 5, hz: 26, place: true },
   b2:       { cat: 'machine', name: 'B-2 Spirit', price: 2100 * M, type: 'plane', skin: 'b2', needs: ['runway', 'b2hangar'] },
   jet:      { cat: 'machine', name: 'F-35A', price: 92 * M, type: 'plane', needs: ['runway', 'stand'] },
   heli:     { cat: 'machine', name: 'AH-64 Апач', price: 52 * M, type: 'plane', skin: 'heli', needs: ['helipad'] },
-  tank:     { cat: 'machine', name: 'Танк Абрамс', price: 10.6 * M, type: 'tank' },
-  jeep:     { cat: 'machine', name: 'Джип M-ATV', price: 470e3, type: 'jeep' },
-  l9:       { cat: 'machine', name: 'Li L9 с пулемётом', price: 68e3, type: 'jeep', skin: 'l9' },
-  harley:   { cat: 'machine', name: 'Харлей', price: 22e3, type: 'moto', skin: 'harley' },
-  moto:     { cat: 'machine', name: 'Мотоцикл с коляской', price: 20e3, type: 'moto' },
-  drone:    { cat: 'machine', name: 'FPV-дрон', price: 500, type: 'drone' },
+  tank:     { cat: 'machine', name: 'Танк Абрамс', price: 10.6 * M, type: 'tank' , hx: 2.3, hz: 4.3, place: true },
+  jeep:     { cat: 'machine', name: 'Джип M-ATV', price: 470e3, type: 'jeep' , hx: 1.7, hz: 3, place: true },
+  l9:       { cat: 'machine', name: 'Li L9 с пулемётом', price: 68e3, type: 'jeep', skin: 'l9' , hx: 1.4, hz: 2.8, place: true },
+  harley:   { cat: 'machine', name: 'Харлей', price: 22e3, type: 'moto', skin: 'harley' , hx: 0.8, hz: 1.4, place: true },
+  moto:     { cat: 'machine', name: 'Мотоцикл с коляской', price: 20e3, type: 'moto' , hx: 1.3, hz: 1.9, place: true },
+  drone:    { cat: 'machine', name: 'FPV-дрон', price: 500, type: 'drone' , hx: 1, hz: 1, place: true },
   runway:   { cat: 'building', name: 'Взлётная полоса', price: 130 * M, hx: 225, hz: 32, desc: 'Без неё самолёты не взлетают. Неразрушима' },
   stand:    { cat: 'building', name: 'Стоянка самолёта', price: 5 * M, hx: 15, hz: 17, spotFor: ['jet'], desc: 'Место для одного F-35' },
   b2hangar: { cat: 'building', name: 'Ангар B-2', price: 32.8 * M, hx: 26, hz: 22, spotFor: ['b2'], desc: 'Место для одного B-2' },
@@ -56,6 +56,8 @@ function overlaps(items, gap = 2) {
   }
   return false;
 }
-const api = { MAPS, CATALOG, STANDARD_ARMY, STARTER_MACHINES, STARTER_BUILDINGS, START_BALANCE, SELL_RATE, PAY_RATE, BOT_RATE, LOAN, fmt, defaultLayout, ext, TERRITORY, inTerritory, overlaps };
+// machines with a start spot of their own (aircraft start on their stands, pads and hangars)
+const PLACEABLE = Object.keys(CATALOG).filter(k => CATALOG[k].place);
+const api = { PLACEABLE, MAPS, CATALOG, STANDARD_ARMY, STARTER_MACHINES, STARTER_BUILDINGS, START_BALANCE, SELL_RATE, PAY_RATE, BOT_RATE, LOAN, fmt, defaultLayout, ext, TERRITORY, inTerritory, overlaps };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ECON = api;
 })(typeof window !== 'undefined' ? window : globalThis);

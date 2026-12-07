@@ -7732,6 +7732,9 @@ function adaptRes(dt) {
 }
 function frame(now) {
   requestAnimationFrame(frame);
+  // menus: the 3D backdrop is only scenery — drawn at ~16 fps, and not at all behind a full-screen panel (shop, friends),
+  // so buttons, scrolling and typing stay smooth
+  if (!inGame && !builder && world) { if (document.querySelector('.pscreen.on')) { last = now; return; } if (now - last < 60) return; }
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (inGame) adaptRes(dt);
   if (apPick) drawApMap();
@@ -7926,15 +7929,16 @@ if (MOBILE) {
 // too (where the base stands when he plays blue), so a layout always fits.
 var builder = null;
 const B_DY = { runway: 18, b2hangar: 12, repair: 12, stand: 10, helipad: 10, sam: 14, mg: 14 };   // allowed height range of the ground, m
-const B_COL = { runway: 0x6d7275, stand: 0x8a8f72, b2hangar: 0x9aa3a8, helipad: 0xd9b02a, repair: 0x7fa6c9, sam: 0xa9b86a, mg: 0xc97f5a };
+const B_COL = { ship: 0x3f5f74, tank: 0x6f7d40, jeep: 0xb8933a, l9: 0x3d4a52, moto: 0x6f7d40, harley: 0x222222, drone: 0x4b5a3c, runway: 0x6d7275, stand: 0x8a8f72, b2hangar: 0x9aa3a8, helipad: 0xd9b02a, repair: 0x7fa6c9, sam: 0xa9b86a, mg: 0xc97f5a };
 function bldSiteOk(b, items) {
   if (!ECON.inTerritory(b.x, b.z)) return 'за пределами вашей территории';
   const [hx, hz] = ECON.ext(b.k, b.r);
   for (const sx of [1, -1]) {                         // both sides of the map
     const x0 = b.x * sx; let lo = 1e9, hi = -1e9;
     for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) { const y = H(x0 + i / 4 * hx, b.z + k / 4 * hz); lo = Math.min(lo, y); hi = Math.max(hi, y); }
+    if (b.k === 'ship') { if (hi > -4) return 'кораблю нужна глубокая вода'; continue; }
     if (lo < 1.2) return 'вода';
-    if (hi - lo > (B_DY[b.k] || 10)) return 'слишком неровно (' + Math.round(hi - lo) + ' м)';
+    if (hi - lo > (b.mid ? 6 : B_DY[b.k] || 10)) return 'слишком неровно (' + Math.round(hi - lo) + ' м)';
     if (world.boxes.some(q => Math.abs(q.x - x0) < q.hx + hx + 2 && Math.abs(q.z - b.z) < q.hz + hz + 2 && q.y1 > -1)) return 'мешают здания базы';
     if (inPad(x0, b.z, Math.max(hx, hz))) return 'город';
   }
@@ -7943,7 +7947,8 @@ function bldSiteOk(b, items) {
   return null;
 }
 function openBuilder(map, prof, ui) {
-  builder = { map, prof, ui, items: (prof.layouts[map] || []).map(it => ({ ...it, k: (prof.buildings.find(b => b.id === it.id) || {}).kind })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
+  const kindOf = it => it.mid ? (prof.machines.find(m => m.id === it.mid) || {}).kind : (prof.buildings.find(b => b.id === it.id) || {}).kind;
+  builder = { map, prof, ui, items: (prof.layouts[map] || []).map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
   BLD = [[], []]; applyMap(map); buildWorld(4242); worldSeed = null;
   scene.add(builder.ghosts);
   cmd.tx = cmd.x = -1180; cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
@@ -7962,12 +7967,12 @@ function builderGhosts() {
   for (const it of list) {
     const [hx, hz] = ECON.ext(it.k, it.r), y = Math.max(H(it.x, it.z), 0);
     const bad = it.bad, sel = it === builder.sel || it === builder.hold;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, it.k === 'runway' || it.k === 'stand' || it.k === 'helipad' ? 1.2 : 8, hz * 2),
+    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, it.k === 'runway' || it.k === 'stand' || it.k === 'helipad' ? 1.2 : it.mid ? (it.k === 'ship' ? 10 : 3) : 8, hz * 2),
       new THREE.MeshBasicMaterial({ color: bad ? 0xff4a3a : B_COL[it.k], transparent: true, opacity: sel ? 0.75 : 0.55, depthWrite: false }));
-    m.position.set(it.x, y + 2, it.z); G.add(m);
+    m.position.set(it.x, it.k === 'ship' ? 3 : y + 2, it.z); G.add(m);
     const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: sel ? 0xffffff : 0x1d2020 }));
     e.position.copy(m.position); G.add(e);
-    if (it.k === 'stand' || it.k === 'helipad' || it.k === 'b2hangar' || it.k === 'mg') {   // which way the aircraft / gun faces
+    if (it.mid || it.k === 'stand' || it.k === 'helipad' || it.k === 'b2hangar' || it.k === 'mg') {   // which way the machine / aircraft / gun faces
       const a = it.r * Math.PI / 2, ar = new THREE.ArrowHelper(new THREE.Vector3(Math.sin(a), 0, Math.cos(a)), new THREE.Vector3(it.x, y + 7, it.z), Math.max(hx, hz) + 6, 0xffffff, 5, 4);
       G.add(ar);
     }
@@ -7988,7 +7993,7 @@ function builderFrame(dt) {
   setShadowSize(Math.min(900, cmd.h)); placeSun(cmd.x, gy, cmd.z);
   updateGrass(); updateTrees();
 }
-const snap = v => Math.round(v / 5) * 5;
+const snap = v => Math.round(v / (builder && builder.hold && builder.hold.mid && builder.hold.k !== 'ship' ? 1 : 5)) * (builder && builder.hold && builder.hold.mid && builder.hold.k !== 'ship' ? 1 : 5);
 function builderMove(e) {
   mouseX = e.clientX; mouseY = e.clientY;
   if (cmdDrag) { const k = cmd.h / innerHeight * 1.2; cmd.tx -= (e.clientX - cmdDrag.x) * k; cmd.tz -= (e.clientY - cmdDrag.y) * k; cmdDrag = { x: e.clientX, y: e.clientY }; return; }
@@ -8013,11 +8018,11 @@ function builderDown(e) {
   builderGhosts(); builder.ui.render(builder);
 }
 const builderApi = {
-  take(id, kind) { if (builder.hold) builderApi.cancel(); const g = groundUnderMouse() || { x: cmd.x, z: cmd.z }; builder.hold = { id, k: kind, x: snap(g.x), z: snap(g.z), r: 0 }; builder.hold.bad = bldSiteOk(builder.hold, builder.items); builderGhosts(); builder.ui.render(builder); },
+  take(id, kind, machine) { if (builder.hold) builderApi.cancel(); const g = groundUnderMouse() || { x: cmd.x, z: cmd.z }; builder.hold = { ...(machine ? { mid: id } : { id }), k: kind, x: snap(g.x), z: snap(g.z), r: 0 }; builder.hold.bad = bldSiteOk(builder.hold, builder.items); builderGhosts(); builder.ui.render(builder); },
   rotate() { const it = builder.hold || builder.sel; if (!it) return; if (builder.sel && !builder.hold) { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; } it.r = (it.r + 1) & 3; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder); },
   remove() { const it = builder.hold || builder.sel; if (!it) return; builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
   cancel() { const it = builder.hold; if (!it) return; builder.hold = null; if (it.from) { Object.assign(it, it.from); delete it.from; builder.items.push(it); it.bad = bldSiteOk(it, builder.items); } builderGhosts(); builder.ui.render(builder); },
-  items: () => builder.items.map(it => ({ id: it.id, x: it.x, z: it.z, r: it.r })),
+  items: () => builder.items.map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
   open: openBuilder, close: closeBuilder, active: () => !!builder,
 };
 canvas.addEventListener('mousedown', e => { if (builder) { e.stopImmediatePropagation(); builderDown(e); } }, true);

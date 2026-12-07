@@ -103,7 +103,8 @@ function buildForces(r, forces) {
     bases[team] = base.map(b => ({ id: b.id || null, k: b.k, x: b.x, z: b.z, r: b.r }));
     const spots = { stand: red.filter(b => b.k === 'stand'), helipad: red.filter(b => b.k === 'helipad'), b2hangar: red.filter(b => b.k === 'b2hangar') };
     const used = { stand: 0, helipad: 0, b2hangar: 0 }, cnt = {}, extra = extraSpots();
-    const free = (x, z) => !red.some(b => inside(b, x, z, 5));
+    const taken = F.army.filter(m => m.start).map(m => m.start);
+    const free = (x, z) => !red.some(b => inside(b, x, z, 5)) && !taken.some(p => Math.hypot(p.x - x, p.z - z) < 9);
     const isle = r.map === 'ice' || r.map === 'storm';
     for (const m of F.army) {
       const c = E.CATALOG[m.kind]; if (!c) continue;
@@ -112,6 +113,7 @@ function buildForces(r, forces) {
       let x, z, yaw = 0;
       const spotKind = m.kind === 'jet' ? 'stand' : m.kind === 'heli' ? 'helipad' : m.kind === 'b2' ? 'b2hangar' : null;
       if (spotKind) { const b = spots[spotKind][used[spotKind]++]; if (!b) continue; x = b.x; z = b.z; yaw = b.r * Math.PI / 2; }
+      else if (m.start) { x = m.start.x; z = m.start.z; yaw = m.start.r * Math.PI / 2; }
       else if (m.kind === 'ship') { const p = SHIP_SPOTS[(cnt.ship - 1) % SHIP_SPOTS.length]; x = p[0]; z = p[1] + Math.floor((cnt.ship - 1) / SHIP_SPOTS.length) * 60; yaw = 0.25; }
       else {
         const list = GROUND_SPOTS[m.kind] || [], p = list[cnt[m.kind] - 1];
@@ -119,7 +121,7 @@ function buildForces(r, forces) {
         else { let q; do q = extra.next().value; while (!free(q[0], q[1])); x = q[0]; z = q[1]; }
         yaw = Math.PI / 2;
       }
-      const sp = team === 0 ? { x, z, yaw } : { x: -x, z: m.kind === 'ship' && isle ? z + 260 : z, yaw: -yaw };
+      const sp = team === 0 ? { x, z, yaw } : { x: -x, z: m.kind === 'ship' && isle && !m.start ? z + 260 : z, yaw: -yaw };
       const vid = `${team}${m.kind}${cnt[m.kind]}`;
       vs.push({ vid, team, type: c.type, skin: c.skin || null, n: cnt[m.kind], hp: SKIN_HP[c.skin] || HP[c.type], max: SKIN_HP[c.skin] || HP[c.type], alive: true, driver: null, ammo: 0, spent: false,
         spawn: sp, st: null, respawnAt: 0, lastHitBy: null, lastHitAt: 0, kind: m.kind, mid: m.mid || null, owner: m.owner || null });
@@ -287,7 +289,7 @@ async function sendPools(r) {
     try {
       const P = await teamPool(r, t);
       const sel = r.army && r.army[t] ? r.army[t] : null;
-      const chosen = sel ? P.pool.filter(m => sel.includes(m.mid)) : P.pool;
+      const chosen = sel ? P.pool.filter(m => sel.includes(m.mid)) : defaultPick(P);
       const fit = new Set(fitArmy(chosen, P.spots || {}).map(m => m.mid));
       const data = { team: t, cmd: P.cmd || null, spots: P.spots || {}, pool: P.pool.map(m => ({ ...m, on: chosen.includes(m), fits: fit.has(m.mid) })) };
       for (const p of r.players.values()) if (p.team === t && !p.away) io.to(p.id).emit('pool', data);
@@ -343,9 +345,16 @@ async function teamPool(r, t) {
     if (out.some(m => m.owner === p.uid)) continue;
     for (const m of await db.machinesOf(p.uid)) if (!m.battle && (p.uid === cmd.uid || m.shared)) out.push({ mid: m.id, kind: m.kind, owner: p.uid, ownerName: p.name });
   }
-  const lay = await db.layoutOf(cmd.uid, r.map), spots = {};
+  const lay = await db.layoutOf(cmd.uid, r.map), spots = {}, starts = await db.spotsOf(cmd.uid, r.map);
   for (const b of lay) spots[b.k] = (spots[b.k] || 0) + 1;
+  for (const m of out) if (m.owner === cmd.uid && starts[m.mid]) m.start = starts[m.mid];
   return { pool: out, spots, cmd: cmd.id, cmdUid: cmd.uid, layout: lay };
+}
+// without the commander's choice: if he has set start spots for machines on this map, those machines (and the aircraft,
+// which start on their own stands); otherwise everything
+function defaultPick(P) {
+  if (!P.pool.some(m => m.start)) return P.pool;
+  return P.pool.filter(m => m.start || !E.CATALOG[m.kind].place || m.owner !== P.cmdUid);
 }
 // what fits: aircraft need their spots (and jets and the B-2 a runway)
 function fitArmy(list, spots) {
@@ -362,7 +371,7 @@ async function prepareForces(r) {
       forces[t] = virtualForce(); continue;                      // bots only: their own standard army
     }
     const P = await teamPool(r, t);
-    const chosen = (r.army && r.army[t]) ? P.pool.filter(m => r.army[t].includes(m.mid)) : P.pool;
+    const chosen = (r.army && r.army[t]) ? P.pool.filter(m => r.army[t].includes(m.mid)) : defaultPick(P);
     const army = fitArmy(chosen, P.spots || {});
     if (!army.length) return { err: 'У команды ' + (t ? 'синих' : 'красных') + ' нет машин для боя — купите их в магазине' };
     forces[t] = { army, base: P.layout, baseOwner: P.cmdUid };
@@ -404,11 +413,11 @@ function tick(r) {
 }
 // the end: each team's earnings are split equally between its players (deserters too), friendly-fire bills are paid,
 // the machines that came through go back to their owners
-async function endMatch(r, draw) {
+async function endMatch(r, draw, forced) {
   if (r.state !== 'playing') return;
   clearInterval(r.tick);
   r.state = 'ended';
-  const winner = draw ? -1 : r.tickets[0] === r.tickets[1] ? -1 : r.tickets[0] > r.tickets[1] ? 0 : 1;
+  const winner = forced === 0 || forced === 1 ? forced : draw ? -1 : r.tickets[0] === r.tickets[1] ? -1 : r.tickets[0] > r.tickets[1] ? 0 : 1;
   const credits = [], money = {};
   for (const t of [0, 1]) {
     const u = (r.startUids || [[], []])[t]; if (!u.length || !r.earn[t]) continue;
@@ -424,7 +433,7 @@ async function endMatch(r, draw) {
     await db.settle({ credits, wins: winner >= 0 ? su[winner] : [], losses: winner >= 0 ? su[1 - winner] : [], kills: r.ukills || {} });
     await db.freeMachines(r.code);
   } catch (e) { console.error('settle failed', r.code, e); }
-  io.to(r.code).emit('matchEnd', { winner, tickets: r.tickets, money, draw: !!draw });
+  io.to(r.code).emit('matchEnd', { winner, tickets: r.tickets, money, draw: winner < 0, surrender: forced === 0 || forced === 1 });
   for (const p of r.players.values()) if (p.uid) pushProfile(p.uid);
   broadcastRoom(r);
 }
@@ -481,7 +490,9 @@ const onlineUsers = new Map();            // uid → Set of sockets
 const isOnline = uid => onlineUsers.has(uid) && onlineUsers.get(uid).size > 0;
 function toUser(uid, ev, data) { for (const sk of onlineUsers.get(uid) || []) sk.emit(ev, data); }
 async function pushProfile(uid) { try { const pr = await db.profile(uid); if (pr) toUser(uid, 'profile', pr); } catch (e) { console.error(e); } }
-const roomOfUser = uid => [...rooms.values()].find(r => [...r.players.values()].some(p => p.uid === uid));
+// the battle a player can go back to: a running one first, then a lobby
+const roomsOfUser = uid => [...rooms.values()].filter(r => [...r.players.values()].some(p => p.uid === uid));
+const roomOfUser = uid => { const l = roomsOfUser(uid).filter(r => r.state !== 'ended'); return l.find(r => r.state === 'playing') || l[0] || null; };
 
 io.on('connection', socket => {
   // on the main menu until the player creates or joins a battle
@@ -575,7 +586,7 @@ io.on('connection', socket => {
   socket.on('create', (d, cb) => {
     if (!user()) return cb && cb({ ok: false, err: 'Войдите в аккаунт' });
     if (room) return cb && cb({ ok: false, err: 'Вы уже в комнате' });
-    if (roomOfUser(user().id)) return cb && cb({ ok: false, err: 'Вы уже в другом бою — вернитесь в него' });
+    leaveOldRooms(null);
     const code = newCode();
     socket.leave('menu');
     const r = { code, title: battleTitle(d && d.title), hostId: socket.id, players: new Map(), state: 'lobby', map: 'valley', seed: Math.floor(Math.random() * 1e9), tickets: [MACHINES, MACHINES], vehicles: makeVehicles(), hangars: makeHangars(), endsAt: null };
@@ -591,9 +602,8 @@ io.on('connection', socket => {
     if (!r) return cb && cb({ ok: false, err: 'Нет игры с кодом ' + code });
     if (!user()) return cb && cb({ ok: false, err: 'Войдите в аккаунт' });
     if (room) return cb && cb({ ok: false, err: 'Вы уже в комнате' });
-    const mine = roomOfUser(user().id);
-    if (mine && mine !== r) return cb && cb({ ok: false, err: 'Вы уже в другом бою — вернитесь в него' });
-    if (mine === r) return resumeUser(r, cb);
+    if (roomsOfUser(user().id).includes(r) && r.state !== 'ended') return resumeUser(r, cb);
+    leaveOldRooms(r);
     if (r.players.size >= MAX_PLAYERS) return cb && cb({ ok: false, err: 'Комната заполнена' });
     if (r.state !== 'lobby') return cb && cb({ ok: false, err: 'Бой уже идёт — войти можно только до начала' });
     socket.leave('menu');
@@ -601,6 +611,24 @@ io.on('connection', socket => {
     if (!r.players.has(r.hostId) || r.players.get(r.hostId).away) r.hostId = socket.id;
     cb && cb({ ok: true, code, id: socket.id, token });
     broadcastRoom(r); sendPools(r);
+  });
+  // starting or joining another game: lobbies and finished battles let him go; in a running battle he stays as one who
+  // left (his machines there stay on the field, the rest of his machines can fight elsewhere)
+  function leaveOldRooms(keep) {
+    for (const r of roomsOfUser(user().id)) {
+      if (r === keep) continue;
+      const p = [...r.players.values()].find(q => q.uid === user().id);
+      if (!p) continue;
+      if (r.state === 'playing') { if (!p.away) { p.away = Date.now(); releaseSeats(r, p.id); } }
+      else removePlayer(r, p.id);
+    }
+  }
+  // the commander gives up: the battle ends, the other side wins
+  socket.on('surrender', () => {
+    const p = me(); if (!p || !room || room.state !== 'playing') return;
+    if ((room.cmd || [])[p.team] !== p.id) return;
+    io.to(room.code).emit('chat', { name: p.name, team: p.team, text: 'сдаётся' });
+    endMatch(room, false, 1 - p.team);
   });
   // back into my battle (after a reload, from another device, or after running away)
   function resumeUser(r, cb) {

@@ -29,7 +29,7 @@ export function initAccount(G) {
     .topList{margin-top:16px;text-align:left}.topList .r{display:flex;justify-content:space-between;font-size:12px;padding:5px 8px;border-radius:6px}
     .topList .r:nth-child(odd){background:rgba(255,255,255,.04)}.topList .r b{color:var(--acc)}.topList .r.me{outline:1px solid var(--acc)}
     .pscreen{position:fixed;inset:0;z-index:30;display:none;background:rgba(10,12,13,.72);overflow-y:auto;padding:18px 0}.pscreen.on{display:flex}
-    .pscreen>.card{margin:auto;width:min(860px,95vw);text-align:left}
+    .pscreen>.card{margin:auto;width:min(860px,95vw);text-align:left;backdrop-filter:none;background:rgba(22,25,27,.97)}
     .pscreen h2{font:800 18px Unbounded;margin:0 0 4px}.pscreen .sub2{color:var(--dim);font-size:12px;margin-bottom:14px}
     .stabs{display:flex;gap:6px;margin:10px 0 14px;flex-wrap:wrap}.stabs button{flex:1;margin:0;padding:11px 8px;font-size:10px}.stabs button.on{background:var(--acc);color:#1a1a16}
     .items{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
@@ -182,7 +182,9 @@ export function initAccount(G) {
   const bui = el(`<div id="builderUI"><h3>Моя база</h3>
     <div class="maps2" id="bMaps"></div>
     <div class="tip">Ставьте купленные постройки на свою половину карты. ПКМ — двигать карту, колесо — масштаб, клик по постройке — взять, <b>R</b> — повернуть, <b>Del</b> — убрать, <b>Esc</b> — отменить. Площадка выравнивается; слишком крутые склоны и вода не годятся. Синяя база — зеркальная копия, поэтому место проверяется на обеих сторонах.</div>
-    <label>Не размещено</label><div class="pal" id="bPal"></div>
+    <label>Постройки — не размещены</label><div class="pal" id="bPal"></div>
+    <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
+    <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
     <div class="bad" id="bBad"></div>
     <div class="row3"><button class="btn ghost" id="bRot">Повернуть</button><button class="btn ghost" id="bDel">Убрать</button></div>
     <div class="row3"><button class="btn" id="bSave">Сохранить</button><button class="btn ghost" id="bStd">Стандарт</button></div>
@@ -195,16 +197,22 @@ export function initAccount(G) {
     render(b) {
       $('bMaps').innerHTML = G.MAP_LIST.map(m => `<button class="btn ghost ${m.id === bMap ? 'on' : ''}" data-m="${m.id}">${m.name}</button>`).join('');
       $('bMaps').querySelectorAll('button').forEach(x => x.onclick = () => switchMap(x.dataset.m));
-      const placed = new Set([...b.items.map(i => i.id), ...(b.hold ? [b.hold.id] : [])]);
+      const all = [...b.items, ...(b.hold ? [b.hold] : [])];
+      const placed = new Set(all.filter(i => i.id).map(i => i.id)), placedM = new Set(all.filter(i => i.mid).map(i => i.mid));
       const free = prof.buildings.filter(x => !placed.has(x.id)), byK = {};
       for (const x of free) (byK[x.kind] = byK[x.kind] || []).push(x.id);
+      const freeM = prof.machines.filter(x => E.CATALOG[x.kind].place && !placedM.has(x.id)), byM = {};
+      for (const x of freeM) (byM[x.kind] = byM[x.kind] || []).push(x.id);
+      $('bPalM').innerHTML = MACHINE_ORDER.filter(k => byM[k]).map(k => `<button class="btn ghost" data-m="${k}"><span style="display:flex;align-items:center;gap:8px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name}</span><b>×${byM[k].length}</b></button>`).join('') || '<div class="tip">Вся техника расставлена (самолёты и вертолёты стоят на своих местах сами).</div>';
+      $('bPalM').querySelectorAll('button').forEach(x => x.onclick = () => B.take(byM[x.dataset.m][0], x.dataset.m, true));
       $('bPal').innerHTML = BUILD_ORDER.filter(k => byK[k]).map(k => `<button class="btn ghost" data-k="${k}"><span style="display:flex;align-items:center;gap:8px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name}</span><b>×${byK[k].length}</b></button>`).join('') || '<div class="tip">Всё размещено. Новые постройки — в магазине.</div>';
       $('bPal').querySelectorAll('button').forEach(x => x.onclick = () => B.take(byK[x.dataset.k][0], x.dataset.k));
       const it = b.hold || b.sel;
       $('bBad').textContent = it && it.bad ? 'Нельзя: ' + it.bad : b.items.some(i => i.bad) ? 'Есть постройки на плохом месте — переставьте их' : '';
       const cnt = k => b.items.filter(i => i.k === k).length;
       const jets = prof.machines.filter(m => m.kind === 'jet').length, helis = prof.machines.filter(m => m.kind === 'heli').length, b2 = prof.machines.filter(m => m.kind === 'b2').length;
-      $('bInfo').innerHTML = `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
+      const nm = b.items.filter(i => i.mid).length;
+      $('bInfo').innerHTML = (nm ? `Расставлено техники: ${nm}. ` : 'Техника не расставлена — в бой пойдёт вся, на стандартных местах. ') + `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
     },
     say(t) { $('bBad').textContent = t; },
   };
@@ -212,7 +220,8 @@ export function initAccount(G) {
     if (B.active() && dirty() && !confirm('Изменения на этой карте не сохранены. Перейти?')) return;
     bMap = m; B.close(); B.open(m, prof, bui_api);
   }
-  const dirty = () => { const cur = JSON.stringify(B.items()); return cur !== JSON.stringify((prof.layouts[bMap] || []).map(it => ({ id: it.id, x: it.x, z: it.z, r: it.r }))); };
+  const norm = list => JSON.stringify(list.map(it => (it.mid ? 'm' + it.mid : 'b' + it.id) + ':' + it.x + ',' + it.z + ',' + it.r).sort());
+  const dirty = () => norm(B.items()) !== norm(prof.layouts[bMap] || []);
   $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; B.open(bMap, prof, bui_api); };
   $('bRot').onclick = () => B.rotate();
   $('bDel').onclick = () => B.remove();
@@ -277,7 +286,7 @@ export function initAccount(G) {
       const on = pool.pool.filter(m => m.on), fits = pool.pool.filter(m => m.fits);
       const sum = fits.reduce((s, m) => s + E.CATALOG[m.kind].price, 0);
       html += `<label style="margin-top:10px">Армия команды · ${fits.length} машин на ${fmt(sum)}${on.length > fits.length ? ` · <span style="color:var(--red)">${on.length - fits.length} не помещаются на базе</span>` : ''}</label>`;
-      html += `<div class="tip" style="font-size:11px;color:var(--dim);margin:4px 0 8px">${iAmCmd ? 'Вы командир: отметьте, какие машины взять в бой. Чужие — те, что товарищи разрешили для командного боя.' : 'Армию выбирает командир. Свои машины для него отмечайте в ангаре: «для командного боя».'} Противник ваш выбор не видит.</div>`;
+      html += `<div class="tip" style="font-size:11px;color:var(--dim);margin:4px 0 8px">${iAmCmd ? 'Вы командир: нажмите на машину, чтобы взять её в бой или оставить в ангаре. Чужие — те, что товарищи разрешили для командного боя.' : 'Армию выбирает командир. Свои машины для него отмечайте в ангаре: «для командного боя».'} Противник ваш выбор не видит.</div>`;
       html += `<div class="pool">${pool.pool.map(m => `<div class="pm ${m.on ? '' : 'off'} ${m.on && !m.fits ? 'nofit' : ''}" data-mid="${m.mid}">${KIND_ICON[m.kind]} ${E.CATALOG[m.kind].name}<small>${m.ownerName !== (me && me.name) ? ' · ' + esc(m.ownerName) : ''}</small></div>`).join('') || '<div class="tip">Нет машин. Купите их в магазине (главное меню).</div>'}</div>`;
     }
     html += `<div class="inv"><input class="txt" id="invName" maxlength="16" placeholder="Имя игрока"><button class="btn ghost" id="invMine">Позвать в команду</button><button class="btn ghost" id="invEnemy">Вызвать на бой</button></div><div class="msg" id="invMsg"></div>`;
@@ -292,6 +301,15 @@ export function initAccount(G) {
     const inv = async team => { const r = await call('invite', { name: $('invName').value, team }); $('invMsg').classList.toggle('ok', !r.err); $('invMsg').textContent = r.err || 'Приглашение отправлено'; };
     $('invMine').onclick = () => inv('mine'); $('invEnemy').onclick = () => inv('enemy');
   }
+
+  // ── pause menu: the commander may give up the battle ──
+  const pcard = document.querySelector('#pause .card');
+  const sur = el(`<button class="btn ghost" id="surBtn" style="display:none;border-color:var(--red);color:var(--red)">Сдаться — бой закончится победой противника</button>`);
+  const note = el(`<div class="tip" id="leaveNote" style="display:none;font-size:11px;color:var(--dim);margin-top:8px">«Выйти» — уйти с поля боя: ваша техника останется и её могут уничтожить. С остальной техникой можно сразу начать другой бой, а сюда вернуться, пока бой идёт.</div>`);
+  pcard.appendChild(sur); pcard.appendChild(note);
+  const updPause = () => { const r = G.room(), me = G.me(); const on = r && me && r.state === 'playing'; sur.style.display = on && (r.cmd || [])[me.team] === G.myId() ? '' : 'none'; note.style.display = on ? '' : 'none'; };
+  socket.on('room', updPause); new MutationObserver(updPause).observe($('pause'), { attributes: true, attributeFilter: ['class'] });
+  sur.onclick = () => { if (confirm('Сдаться? Бой закончится, победит противник.')) socket.emit('surrender'); };
 
   // ── result: what the battle earned ──
   socket.on('matchEnd', d => {

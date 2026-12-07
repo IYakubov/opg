@@ -123,7 +123,13 @@ async function machinesOf(uid) { return (await q('SELECT id, kind, shared, battl
 async function layoutOf(uid, map) {
   const r = await q(`SELECT l.items FROM layouts l WHERE l.user_id = $1 AND l.map = $2`, [uid, map]);
   const owned = new Map((await q('SELECT id, kind FROM buildings WHERE user_id = $1', [uid])).rows.map(b => [b.id, b.kind]));
-  return (r.rows.length ? r.rows[0].items : []).filter(it => owned.has(it.id)).map(it => ({ id: it.id, k: owned.get(it.id), x: it.x, z: it.z, r: it.r }));
+  return (r.rows.length ? r.rows[0].items : []).filter(it => it.id && owned.has(it.id)).map(it => ({ id: it.id, k: owned.get(it.id), x: it.x, z: it.z, r: it.r }));
+}
+// where the player's machines start on a map: mid → {x, z, r} (red frame)
+async function spotsOf(uid, map) {
+  const r = await q(`SELECT l.items FROM layouts l WHERE l.user_id = $1 AND l.map = $2`, [uid, map]);
+  const out = {}; for (const it of (r.rows.length ? r.rows[0].items : [])) if (it.mid) out[it.mid] = { x: it.x, z: it.z, r: it.r };
+  return out;
 }
 
 // ── money ──
@@ -168,6 +174,7 @@ async function sell(uid, what, id) {
       if (!m) fail('Нет такой машины');
       if (m.battle) fail('Машина сейчас в бою');
       await c.query('DELETE FROM machines WHERE id = $1', [id]);
+      await c.query(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE COALESCE((e->>'mid')::int, 0) <> $2), '[]'::jsonb) WHERE user_id = $1`, [uid, id]);
       await credit(c, uid, E.CATALOG[m.kind].price * E.SELL_RATE, 'Продажа: ' + E.CATALOG[m.kind].name);
     } else {
       const b = (await c.query('SELECT kind FROM buildings WHERE id = $1 AND user_id = $2 FOR UPDATE', [id, uid])).rows[0];
@@ -179,7 +186,7 @@ async function sell(uid, what, id) {
         if (craft > spots - 1) fail('Сначала продайте машину, которая стоит на этом месте');
       }
       await c.query('DELETE FROM buildings WHERE id = $1', [id]);
-      await c.query(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE (e->>'id')::int <> $2), '[]'::jsonb) WHERE user_id = $1`, [uid, id]);
+      await c.query(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE COALESCE((e->>'id')::int, 0) <> $2), '[]'::jsonb) WHERE user_id = $1`, [uid, id]);
       await credit(c, uid, E.CATALOG[b.kind].price * E.SELL_RATE, 'Продажа: ' + E.CATALOG[b.kind].name);
     }
     return { ok: true };
@@ -201,15 +208,18 @@ async function takeLoan(uid) {
 async function saveLayout(uid, map, items) {
   if (!E.MAPS.includes(map) || !Array.isArray(items) || items.length > 200) return { err: 'Неверные данные' };
   const owned = new Map((await q('SELECT id, kind FROM buildings WHERE user_id = $1', [uid])).rows.map(b => [b.id, b.kind]));
-  const seen = new Set(), clean = [];
+  const mOwned = new Map((await q('SELECT id, kind FROM machines WHERE user_id = $1', [uid])).rows.map(m => [m.id, m.kind]));
+  const seen = new Set(), clean = [], kinds = [];
   for (const it of items) {
-    const id = it && it.id | 0;
-    if (!owned.has(id) || seen.has(id)) continue;
+    if (!it) continue;
+    const mid = it.mid | 0, id = it.id | 0;
+    const kind = mid ? mOwned.get(mid) : owned.get(id), key = mid ? 'm' + mid : 'b' + id;
+    if (!kind || seen.has(key) || (mid && !E.PLACEABLE.includes(kind))) continue;
     const x = +it.x, z = +it.z, r = (it.r | 0) & 3;
     if (!isFinite(x) || !isFinite(z) || !E.inTerritory(x, z)) continue;
-    seen.add(id); clean.push({ id, x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, r });
+    seen.add(key); clean.push({ ...(mid ? { mid } : { id }), x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, r }); kinds.push(kind);
   }
-  if (E.overlaps(clean.map(it => ({ ...it, k: owned.get(it.id) })))) return { err: 'Постройки накладываются друг на друга' };
+  if (E.overlaps(clean.map((it, i) => ({ ...it, k: kinds[i] })), 0.5)) return { err: 'Постройки или техника накладываются друг на друга' };
   await q('INSERT INTO layouts (user_id, map, items) VALUES ($1, $2, $3) ON CONFLICT (user_id, map) DO UPDATE SET items = EXCLUDED.items', [uid, map, JSON.stringify(clean)]);
   return { ok: true };
 }
@@ -220,6 +230,13 @@ async function resetLayout(uid, map) {
   const pool_ = {}; for (const b of owned) (pool_[b.kind] = pool_[b.kind] || []).push(b.id);
   const items = [];
   for (const b of E.defaultLayout(map)) { const id = (pool_[b.k] || []).shift(); if (id) items.push({ id, x: b.x, z: b.z, r: b.r }); }
+  // machine start spots that still fit stay
+  const old = (await q('SELECT items FROM layouts WHERE user_id = $1 AND map = $2', [uid, map])).rows[0];
+  const mk = new Map((await q('SELECT id, kind FROM machines WHERE user_id = $1', [uid])).rows.map(m => [m.id, m.kind]));
+  const kinds = items.map(it => owned.find(b => b.id === it.id).kind);
+  for (const it of (old ? old.items : []).filter(it => it.mid && mk.has(it.mid))) {
+    if (!E.overlaps([...items.map((o, i) => ({ ...o, k: kinds[i] })), { ...it, k: mk.get(it.mid) }], 0.5)) { items.push(it); kinds.push(mk.get(it.mid)); }
+  }
   await q('INSERT INTO layouts (user_id, map, items) VALUES ($1, $2, $3) ON CONFLICT (user_id, map) DO UPDATE SET items = EXCLUDED.items', [uid, map, JSON.stringify(items)]);
   return { ok: true };
 }
@@ -234,10 +251,13 @@ async function leaderboard() {
 // ── battles ──
 async function lockMachines(battle, ids) { if (ids.length) await q('UPDATE machines SET battle = $1 WHERE id = ANY($2) AND battle IS NULL', [battle, ids]); }
 async function freeMachines(battle) { await q('UPDATE machines SET battle = NULL WHERE battle = $1', [battle]); }
-async function destroyMachine(id) { await q('DELETE FROM machines WHERE id = $1', [id]); }
+async function destroyMachine(id) {
+  await q('DELETE FROM machines WHERE id = $1', [id]);
+  await q(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE COALESCE((e->>'mid')::int, 0) <> $1), '[]'::jsonb) WHERE items @> $2::jsonb`, [id, JSON.stringify([{ mid: id }])]);
+}
 async function destroyBuilding(id) {
   await q('DELETE FROM buildings WHERE id = $1', [id]);
-  await q(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE (e->>'id')::int <> $1), '[]'::jsonb) WHERE items @> $2::jsonb`, [id, JSON.stringify([{ id }])]);
+  await q(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE COALESCE((e->>'id')::int, 0) <> $1), '[]'::jsonb) WHERE items @> $2::jsonb`, [id, JSON.stringify([{ id }])]);
 }
 // the end of a battle: payouts, friendly-fire transfers, win/loss counts
 async function settle({ credits = [], wins = [], losses = [], kills = {} }) {
@@ -272,5 +292,5 @@ async function friendsOf(uid) {
   return r.rows.map(x => x.a === uid ? { id: x.b, name: x.bn, status: x.status === 'ok' ? 'ok' : 'sent' } : { id: x.a, name: x.an, status: x.status === 'ok' ? 'ok' : 'asks' });
 }
 
-module.exports = { init, register, login, logout, userByToken, userId, profile, machinesOf, layoutOf, buy, sell, setShared, takeLoan, saveLayout, resetLayout,
+module.exports = { init, register, login, logout, userByToken, userId, profile, machinesOf, layoutOf, spotsOf, buy, sell, setShared, takeLoan, saveLayout, resetLayout,
   leaderboard, lockMachines, freeMachines, destroyMachine, destroyBuilding, settle, balanceOf, friendAdd, friendAnswer, friendRemove, friendsOf };
