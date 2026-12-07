@@ -7954,12 +7954,8 @@ function openBuilder(map, prof, ui) {
   const kindOf = it => it.mid ? (prof.machines.find(m => m.id === it.mid) || {}).kind : (prof.buildings.find(b => b.id === it.id) || {}).kind;
   const side = builderSide, key = map + (side ? '@1' : '');
   const src = prof.layouts[key] || (side ? ECON.mirror(prof.layouts[map] || []) : []);
-  builder = { map, key, prof, ui, side, items: src.map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
-  // machines without a place of their own stand where the battle would put them (as in the battle)
-  { const placed = new Set(builder.items.filter(i => i.mid).map(i => i.mid));
-    const rest = prof.machines.filter(m => ECON.CATALOG[m.kind].place && !placed.has(m.id) && !m.battle);
-    const spots = ECON.autoSpots(side, map, builder.items.filter(i => i.id), builder.items.filter(i => i.mid).map(i => ({ x: i.x, z: i.z })), rest.map(m => m.kind));
-    rest.forEach((m, i) => { const p = spots[i]; if (!p) return; const r = Math.round(((p.yaw % TAU) + TAU) % TAU / (Math.PI / 2)) & 3; builder.items.push({ mid: m.id, k: m.kind, x: Math.round(p.x), z: Math.round(p.z), r, auto: true }); }); }
+  // buildings only: the game places the machines itself
+  builder = { map, key, prof, ui, side, items: src.filter(it => it.id).map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
   BLD = [[], []]; applyMap(map); buildWorld(4242); worldSeed = null;
   scene.add(builder.ghosts);
   cmd.tx = cmd.x = (builder.side ? 1180 : -1180); cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
@@ -8148,8 +8144,6 @@ const builderApi = {
     const rw = builder.items.find(i => i.k === 'runway');
     const placedB = new Set(builder.items.filter(i => i.id).map(i => i.id));
     const freeB = builder.prof.buildings.filter(b => !placedB.has(b.id)).sort((a, b) => (a.kind === 'runway' ? -1 : 0) - (b.kind === 'runway' ? -1 : 0));
-    builder.items = builder.items.filter(i => !i.mid);                         // the machines are all placed anew
-    const ms = builder.prof.machines.filter(m => ECON.CATALOG[m.kind].place);
     let missed = 0;
     const put = (it, near) => {
       for (let t = 0; t < 500; t++) {
@@ -8165,7 +8159,6 @@ const builderApi = {
       const it = { id: b.id, k: b.kind, x: 0, z: 0, r: 0 }, air = ['stand', 'helipad', 'b2hangar'].includes(b.kind);
       put(it, air ? (builder.items.find(i => i.k === 'runway') || rw) : null);
     }
-    for (const m of ms) put({ mid: m.id, k: m.kind, x: 0, z: 0, r: 0 }, null);
     for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
     builder.dirty = true; builderGhosts(); builder.ui.render(builder);
     return missed;

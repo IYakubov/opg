@@ -42,8 +42,6 @@ async function init() {
       amount BIGINT NOT NULL, why TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now());
   `);
   // a server that stopped mid-battle: those battles are over (a draw), every surviving machine is free again
-  for (const r of (await q(`SELECT u.username, m.battle, count(*) n FROM machines m JOIN users u ON u.id = m.user_id WHERE m.battle IS NOT NULL GROUP BY 1, 2`)).rows)
-    console.log('admin show: freed from battle', r.battle, r.username, r.n, 'machines');
   await q(`UPDATE machines SET battle = NULL WHERE battle IS NOT NULL`);
   await q(`CREATE TABLE IF NOT EXISTS admin_done (key TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now())`);
   // one-off admin task: ADMIN_REFUND="name1,name2@tag" takes away all machines of those players and gives back their
@@ -87,21 +85,6 @@ async function init() {
         console.log('admin reset:', u.username, 'balance', E.START_BALANCE);
       });
     }
-  }
-  // read-only admin look: ADMIN_SHOW="name1,name2" prints each player's money, machines and recent ledger to the log
-  for (const name of String(process.env.ADMIN_SHOW || '').split(',').map(x => x.trim()).filter(Boolean)) {
-    const u = await userId(name);
-    if (!u) { console.log('admin show: no player', name); continue; }
-    const us = (await q('SELECT balance, loan FROM users WHERE id = $1', [u.id])).rows[0];
-    const ms = (await q('SELECT id, kind, battle, shared FROM machines WHERE user_id = $1 ORDER BY id', [u.id])).rows;
-    const bs = (await q('SELECT kind, count(*) n FROM buildings WHERE user_id = $1 GROUP BY kind', [u.id])).rows;
-    const ls = (await q('SELECT map, jsonb_array_length(items) n FROM layouts WHERE user_id = $1', [u.id])).rows;
-    const lg = (await q('SELECT amount, why, at FROM ledger WHERE user_id = $1 ORDER BY id DESC LIMIT 25', [u.id])).rows;
-    console.log('admin show:', u.username, 'balance', us.balance, 'loan', us.loan);
-    console.log('admin show machines:', ms.length, ms.map(m => m.id + ':' + m.kind + (m.battle ? '[' + m.battle + ']' : '')).join(' '));
-    console.log('admin show buildings:', bs.map(b => b.kind + '×' + b.n).join(' '));
-    console.log('admin show layouts:', ls.map(l => l.map + ':' + l.n).join(' '));
-    for (const l of lg) console.log('admin show ledger:', l.at.toISOString(), l.amount, l.why);
   }
 }
 
@@ -197,6 +180,56 @@ async function spotsOf(uid, map, side = 0) {
   return out;
 }
 
+// ── spots for aircraft: put a stand / pad / B-2 hangar on the first free checked place near the runway, on every map and side ──
+const SPOTS = require('./spots.json');
+const SPOT_KINDS = ['stand', 'helipad', 'b2hangar'];
+async function placeSpots(c, uid, ids) {
+  if (!ids.length) return 0;
+  const bk = new Map((await c.query('SELECT id, kind FROM buildings WHERE user_id = $1', [uid])).rows.map(b => [b.id, b.kind]));
+  const rows = (await c.query('SELECT map, items FROM layouts WHERE user_id = $1 FOR UPDATE', [uid])).rows;
+  let placed = 0;
+  for (const row of rows) {
+    const side = E.sideOf(row.map), items = (row.items || []).filter(it => it.id && bk.has(it.id));
+    for (const id of ids) {
+      const k = bk.get(id); if (!k || items.some(it => it.id === id)) continue;
+      const all = items.map(it => ({ ...it, k: bk.get(it.id) }));
+      for (const [x, z] of (SPOTS[row.map] || {})[k] || []) {
+        let r = k === 'helipad' ? 1 : z < -250 ? 0 : 2; if (side) r = (4 - r) & 3;
+        const cand = { id, k, x, z, r };
+        if (!E.inSide(side, x, z) || E.overlaps([...all, cand], 2)) continue;
+        items.push({ id, x, z, r }); placed++; break;
+      }
+    }
+    await c.query('UPDATE layouts SET items = $3 WHERE user_id = $1 AND map = $2', [uid, row.map, JSON.stringify(items)]);
+  }
+  return placed;
+}
+// the commander's fix in the lobby: put a spot of this kind on his base (one he has unplaced there, or a new one bought now)
+async function spotFix(uid, kind, key) {
+  if (!SPOT_KINDS.includes(kind)) return { err: 'Нет такого места' };
+  return tx(async c => {
+    const lay = (await c.query('SELECT items FROM layouts WHERE user_id = $1 AND map = $2', [uid, key])).rows[0];
+    const on = new Set(((lay && lay.items) || []).map(it => it.id).filter(Boolean));
+    let b = (await c.query('SELECT id FROM buildings WHERE user_id = $1 AND kind = $2 ORDER BY id', [uid, kind])).rows.find(x => !on.has(x.id));
+    let bought = false;
+    if (!b) {
+      const price = E.CATALOG[kind].price, u = (await c.query('SELECT balance FROM users WHERE id = $1 FOR UPDATE', [uid])).rows[0];
+      if (Number(u.balance) < price) fail('Не хватает денег на ' + E.CATALOG[kind].name.toLowerCase());
+      b = (await c.query('INSERT INTO buildings (user_id, kind) VALUES ($1, $2) RETURNING id', [uid, kind])).rows[0];
+      await c.query('UPDATE users SET balance = balance - $2 WHERE id = $1', [uid, price]);
+      await c.query('INSERT INTO ledger (user_id, amount, why) VALUES ($1, $2, $3)', [uid, -price, 'Покупка: ' + E.CATALOG[kind].name]);
+      bought = true;
+    }
+    if (!lay) await c.query(`INSERT INTO layouts (user_id, map, items) VALUES ($1, $2, '[]') ON CONFLICT DO NOTHING`, [uid, key]);
+    await placeSpots(c, uid, [b.id]);
+    const now = (await c.query('SELECT items FROM layouts WHERE user_id = $1 AND map = $2', [uid, key])).rows[0];
+    if (!now.items.some(it => it.id === b.id)) fail('Рядом с полосой нет свободного места — поставьте вручную в «Моей базе»');
+    return { ok: true, bought };
+  });
+}
+
+async function buildingsOf(uid) { return (await q('SELECT id, kind FROM buildings WHERE user_id = $1', [uid])).rows; }
+
 // ── money ──
 // earnings repay a loan first
 async function credit(c, uid, amount, why) {
@@ -218,17 +251,30 @@ async function tx(fn) {
 }
 const fail = m => { const e = new Error(m); e.user = true; throw e; };
 
+const SPOT_OF = { jet: 'stand', heli: 'helipad', b2: 'b2hangar' };
+// how many spots buying n aircraft of this kind needs on top of the ones the player has
+async function missingSpots(c, uid, kind, n) {
+  const spot = SPOT_OF[kind]; if (!spot) return 0;
+  const has = (await c.query('SELECT count(*)::int n FROM buildings WHERE user_id = $1 AND kind = $2', [uid, spot])).rows[0].n;
+  const craft = (await c.query('SELECT count(*)::int n FROM machines WHERE user_id = $1 AND kind = $2', [uid, kind])).rows[0].n;
+  return Math.max(0, craft + n - has);
+}
 async function buy(uid, kind, n = 1) {
   const item = E.CATALOG[kind]; if (!item) return { err: 'Нет такого товара' };
-  n = Math.max(1, Math.min(20, n | 0));
+  n = Math.max(1, Math.min(50, n | 0));
   return tx(async c => {
     const u = (await c.query('SELECT balance FROM users WHERE id = $1 FOR UPDATE', [uid])).rows[0];
-    const cost = item.price * n;
-    if (Number(u.balance) < cost) fail(Number(u.balance) < 0 ? 'Баланс отрицательный — покупки недоступны' : 'Не хватает денег');
-    for (let i = 0; i < n; i++) await c.query(`INSERT INTO ${item.cat === 'building' ? 'buildings' : 'machines'} (user_id, kind) VALUES ($1, $2)`, [uid, kind]);
+    const extra = await missingSpots(c, uid, kind, n), spot = extra ? SPOT_OF[kind] : null;
+    const cost = item.price * n + (extra ? E.CATALOG[spot].price * extra : 0);
+    if (Number(u.balance) < cost) fail(Number(u.balance) < 0 ? 'Баланс отрицательный — покупки недоступны' : 'Не хватает денег' + (extra ? ' (вместе с местом для стоянки)' : ''));
+    const ids = [];
+    for (let i = 0; i < n; i++) ids.push((await c.query(`INSERT INTO ${item.cat === 'building' ? 'buildings' : 'machines'} (user_id, kind) VALUES ($1, $2) RETURNING id`, [uid, kind])).rows[0].id);
+    for (let i = 0; i < extra; i++) ids.push((await c.query('INSERT INTO buildings (user_id, kind) VALUES ($1, $2) RETURNING id', [uid, spot])).rows[0].id);
     await c.query('UPDATE users SET balance = balance - $2 WHERE id = $1', [uid, cost]);
-    await c.query('INSERT INTO ledger (user_id, amount, why) VALUES ($1, $2, $3)', [uid, -cost, 'Покупка: ' + item.name + (n > 1 ? ' ×' + n : '')]);
-    return { ok: true };
+    await c.query('INSERT INTO ledger (user_id, amount, why) VALUES ($1, $2, $3)', [uid, -cost, 'Покупка: ' + item.name + (n > 1 ? ' ×' + n : '') + (extra ? ' + ' + E.CATALOG[spot].name + (extra > 1 ? ' ×' + extra : '') : '')]);
+    if (SPOT_KINDS.includes(kind)) await placeSpots(c, uid, ids);
+    else if (extra) await placeSpots(c, uid, ids.slice(n));
+    return { ok: true, extra, spot };
   });
 }
 // sell for 80%. A building that is placed on a map comes off every map's layout; one carrying a parked aircraft can't be sold
@@ -359,5 +405,5 @@ async function friendsOf(uid) {
   return r.rows.map(x => x.a === uid ? { id: x.b, name: x.bn, status: x.status === 'ok' ? 'ok' : 'sent' } : { id: x.a, name: x.an, status: x.status === 'ok' ? 'ok' : 'asks' });
 }
 
-module.exports = { init, register, login, logout, userByToken, userId, profile, machinesOf, layoutOf, spotsOf, buy, sell, setShared, takeLoan, saveLayout, resetLayout,
+module.exports = { buildingsOf, spotFix, SPOT_OF, init, register, login, logout, userByToken, userId, profile, machinesOf, layoutOf, spotsOf, buy, sell, setShared, takeLoan, saveLayout, resetLayout,
   leaderboard, lockMachines, freeMachines, destroyMachine, destroyBuilding, settle, balanceOf, friendAdd, friendAnswer, friendRemove, friendsOf };

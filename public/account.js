@@ -55,6 +55,17 @@ export function initAccount(G) {
     #armyBox .pool{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;max-height:260px;overflow-y:auto}
     #armyBox .pm{display:flex;align-items:center;gap:6px;font-size:11px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.04);cursor:pointer}
     #armyBox .pm.off{opacity:.45}#armyBox .pm.nofit{outline:1px dashed var(--red)}#armyBox .pm small{color:var(--dim)}
+    #armyBox .bring{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+    #armyBox .bk{display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid transparent}
+    #armyBox .bk img{width:54px;height:36px;object-fit:contain;flex:none}#armyBox .bk .nm{flex:1;font:700 11px Unbounded}
+    #armyBox .bk .ct{display:flex;align-items:center;gap:6px}#armyBox .bk .ct b{min-width:52px;text-align:center;font:800 13px Unbounded}
+    #armyBox .bk .ct button{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--txt);font:800 15px Unbounded;cursor:pointer}
+    #armyBox .bk .ct button:disabled{opacity:.3;cursor:default}
+    #armyBox .bk.red{border-color:var(--red);background:rgba(200,60,50,.12)}#armyBox .bk .warn{font-size:11px;color:var(--red);margin-top:3px;font-family:inherit;font-weight:600}
+    #armyBox .bk .fix{margin:6px 0 0;width:auto;padding:8px 12px;font-size:9px}
+    .item .qty{display:flex;align-items:center;gap:6px}.item .qty button.q{width:28px;height:28px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--txt);font:800 14px Unbounded;cursor:pointer;flex:none}
+    .item .qty b{min-width:22px;text-align:center;font:800 12px Unbounded}.item .qty .btn{flex:1}.item .extra{font-size:10px;color:var(--acc);min-height:13px}
+    .resRep{margin:14px auto 0;max-width:520px;text-align:left;font-size:13px;line-height:1.6}.resRep .ln{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.resRep .ln span{white-space:nowrap}.resRep .t{font:800 10px Unbounded;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);min-width:110px}
     #armyBox .inv{display:flex;gap:6px;margin-top:10px}#armyBox .inv .txt{padding:10px 12px;font-size:13px}#armyBox .inv .btn{margin:0;width:auto;padding:10px 12px;font-size:9px}
     .resMoney{margin-top:10px;font:800 16px Unbounded}.resMoney.pos{color:var(--green)}.resMoney.neg{color:var(--red)}
   </style>`));
@@ -138,6 +149,7 @@ export function initAccount(G) {
     <div id="shBody"></div><div class="msg" id="shMsg"></div></div></div>`);
   document.body.appendChild(shop);
   let shopTab = 'm';
+  const qty = {}, SPOT_OF = { jet: 'stand', heli: 'helipad', b2: 'b2hangar' }, SPOT_NEED = { stand: 'нужна стоянка самолёта', helipad: 'нужна вертолётная площадка', b2hangar: 'нужен ангар B-2' }, SPOT_ACC = { stand: 'стоянку самолёта', helipad: 'вертолётную площадку', b2hangar: 'ангар B-2' };
   shop.querySelectorAll('.stabs button').forEach(b => b.onclick = () => { shopTab = b.dataset.t; shop.querySelectorAll('.stabs button').forEach(x => x.classList.toggle('on', x === b)); renderShop(); });
   const own = k => prof.machines.filter(m => m.kind === k).length + prof.buildings.filter(b => b.kind === k).length;
   const say = (t, ok) => { $('shMsg').textContent = ''; if (t) notify(t, ok ? 'ok' : 'err'); };
@@ -151,8 +163,23 @@ export function initAccount(G) {
       body.innerHTML = `<div class="items">${std}${list.map(k => { const c = E.CATALOG[k]; return `<div class="item">
         <img class="ic" src="thumbs/${k}.webp?v=1" alt="${c.name}" loading="lazy"><div class="nm">${c.name}</div><div class="pr">${fmt(c.price)}</div>
         <div class="ds">${c.desc || needsText(k)}</div><div class="own">У вас: ${own(k)}</div>
-        <div class="row2"><button class="btn" data-buy="${k}">Купить</button>${k === 'drone' || k === 'mg' ? `<button class="btn ghost" data-buy="${k}" data-n="5">×5</button>` : ''}</div></div>`; }).join('')}</div>`;
-      body.querySelectorAll('[data-buy]').forEach(b => b.onclick = async () => { const r = await call('buy', { kind: b.dataset.buy, n: +(b.dataset.n || 1) }); if (r.err) return say(r.err); prof = r.profile; say('Куплено: ' + E.CATALOG[b.dataset.buy].name, true); renderShop(); renderBar(); });
+        <div class="extra" data-extra="${k}"></div>
+        <div class="qty"><button class="q" data-dq="${k}" data-d="-1">−</button><b data-qn="${k}">${qty[k] || 1}</b><button class="q" data-dq="${k}" data-d="1">+</button><button class="btn" data-buy="${k}"></button></div></div>`; }).join('')}</div>`;
+      const upd = k => {
+        const n = qty[k] || 1, c = E.CATALOG[k], spot = SPOT_OF[k];
+        const extra = spot ? Math.max(0, prof.machines.filter(m => m.kind === k).length + n - prof.buildings.filter(b => b.kind === spot).length) : 0;
+        body.querySelector(`[data-qn="${k}"]`).textContent = n;
+        body.querySelector(`[data-buy="${k}"]`).textContent = 'Купить';
+        const sum = c.price * n + (extra ? E.CATALOG[spot].price * extra : 0);
+        body.querySelector(`[data-extra="${k}"]`).textContent = (n > 1 || extra ? 'Итого ' + fmt(sum) : '') + (extra ? ' · вместе с: ' + E.CATALOG[spot].name.toLowerCase() + (extra > 1 ? ' ×' + extra : '') + ', поставим сами' : '');
+      };
+      list.forEach(upd);
+      body.querySelectorAll('[data-dq]').forEach(b => b.onclick = () => { const k = b.dataset.dq; qty[k] = Math.max(1, Math.min(50, (qty[k] || 1) + +b.dataset.d)); upd(k); });
+      body.querySelectorAll('[data-buy]').forEach(b => b.onclick = async () => {
+        const k = b.dataset.buy, n = qty[k] || 1; b.disabled = true;
+        const r = await call('buy', { kind: k, n }); b.disabled = false;
+        if (r.err) return say(r.err); prof = r.profile; qty[k] = 1;
+        say('Куплено: ' + E.CATALOG[k].name + (n > 1 ? ' ×' + n : '') + (r.extra ? ' и ' + E.CATALOG[r.spot].name.toLowerCase() + (r.extra > 1 ? ' ×' + r.extra : '') + ' — уже на базе' : ''), true); renderShop(); renderBar(); });
       const set = body.querySelector('[data-set]'); if (set) set.onclick = async () => { const r = await call('buySet'); if (r.err) return say(r.err); prof = r.profile; say('Стандартный набор куплен', true); renderShop(); renderBar(); };
     } else {
       const ms = [...prof.machines].sort((a, b) => MACHINE_ORDER.indexOf(a.kind) - MACHINE_ORDER.indexOf(b.kind));
@@ -187,12 +214,11 @@ export function initAccount(G) {
     <div class="tip" id="bSideNote" style="order:0"></div>
     <div class="maps2" id="bSide"><button class="btn ghost on" data-s="0">◀ Левая сторона</button><button class="btn ghost" data-s="1">Правая сторона ▶</button></div>
     <label>Постройки — не размещены</label><div class="pal" id="bPal"></div>
-    <label>Техника — где стоит в начале боя</label><div class="pal" id="bPalM"></div>
-    <div class="tip">Если вы расставили технику на этой карте, в бой по умолчанию идёт только она (и авиация) — например, один танк из четырёх. Остальную можно добавить в лобби.</div>
+    <div class="tip">Технику игра расставляет сама. Что брать в бой — выбирает командир в лобби.</div>
     <div class="bad" id="bBad"></div>
     <button class="btn" id="bSaveExit" style="margin:0;display:none;background:var(--green)">Сохранить и выйти в лобби</button>
     <div class="col4"><button class="btn ghost" id="bRot">Повернуть</button><button class="btn ghost" id="bDel">Убрать</button><button class="btn" id="bSave">Сохранить</button><button class="btn ghost" id="bStd">Стандарт</button></div>
-    <button class="btn ghost" id="bRand" style="margin:0">🎲 Расставить случайно</button>
+    <button class="btn ghost" id="bRand" style="margin:0">🎲 Расставить постройки сами</button>
     <button class="btn ghost" id="bExit" style="margin:0">Выйти</button>
     <div class="tip" id="bWait"></div>
     <div class="tip" id="bInfo"></div></div>`);
@@ -204,26 +230,21 @@ export function initAccount(G) {
       $('bMaps').innerHTML = G.MAP_LIST.map(m => `<button class="btn ghost ${m.id === bMap ? 'on' : ''}" data-m="${m.id}">${m.name}</button>`).join('');
       $('bMaps').querySelectorAll('button').forEach(x => x.onclick = () => switchMap(x.dataset.m));
       const all = [...b.items, ...(b.hold ? [b.hold] : [])];
-      const placed = new Set(all.filter(i => i.id).map(i => i.id)), placedM = new Set(all.filter(i => i.mid).map(i => i.mid));
+      const placed = new Set(all.filter(i => i.id).map(i => i.id));
       const free = prof.buildings.filter(x => !placed.has(x.id)), byK = {};
       for (const x of free) (byK[x.kind] = byK[x.kind] || []).push(x.id);
-      const freeM = prof.machines.filter(x => E.CATALOG[x.kind].place && !placedM.has(x.id)), byM = {};
-      for (const x of freeM) (byM[x.kind] = byM[x.kind] || []).push(x.id);
-      $('bPalM').innerHTML = MACHINE_ORDER.filter(k => byM[k]).map(k => `<button class="btn ghost" data-m="${k}"><span style="display:flex;align-items:center;gap:8px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name}</span><b>×${byM[k].length}</b></button>`).join('') || '<div class="tip">Вся техника расставлена (самолёты и вертолёты стоят на своих местах сами).</div>';
-      $('bPalM').querySelectorAll('button').forEach(x => x.onclick = () => B.take(byM[x.dataset.m][0], x.dataset.m, true));
       $('bPal').innerHTML = BUILD_ORDER.filter(k => byK[k]).map(k => `<button class="btn ghost" data-k="${k}"><span style="display:flex;align-items:center;gap:8px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name}</span><b>×${byK[k].length}</b></button>`).join('') || '<div class="tip">Всё размещено. Новые постройки — в магазине.</div>';
       $('bPal').querySelectorAll('button').forEach(x => x.onclick = () => B.take(byK[x.dataset.k][0], x.dataset.k));
       const it = b.hold || b.sel;
       $('bBad').textContent = it && it.bad ? 'Нельзя: ' + it.bad : b.items.some(i => i.bad) ? 'Есть постройки на плохом месте — переставьте их' : '';
       const cnt = k => b.items.filter(i => i.k === k).length;
       $('bSide').querySelectorAll('button').forEach(x => x.classList.toggle('on', +x.dataset.s === (b.side || 0)));
-      $('bSideNote').textContent = b.side ? 'Правая база — если вы играете за правую команду. Та же техника, своя расстановка.' : 'Левая база — если вы играете за левую команду. Та же техника, своя расстановка.';
+      $('bSideNote').textContent = b.side ? (prof.layouts[B.key()] ? 'Правая база — своя расстановка.' : 'Правая база — зеркальная копия левой. Можно переставить по-своему.') : 'Левая база. Правая сторона по умолчанию — её зеркальная копия.';
       const jets = prof.machines.filter(m => m.kind === 'jet').length, helis = prof.machines.filter(m => m.kind === 'heli').length, b2 = prof.machines.filter(m => m.kind === 'b2').length;
-      const nm = b.items.filter(i => i.mid).length;
       const wait = [['jet', cnt('runway') ? cnt('stand') : 0, 'стоянку самолёта' + (cnt('runway') ? '' : ' и взлётную полосу')], ['heli', cnt('helipad'), 'вертолётную площадку'], ['b2', cnt('runway') ? cnt('b2hangar') : 0, 'ангар B-2' + (cnt('runway') ? '' : ' и взлётную полосу')]]
         .map(([k, spots, need]) => { const n = prof.machines.filter(m => m.kind === k).length - spots; return n > 0 ? `<div style="display:flex;align-items:center;gap:8px;margin-top:6px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name} ×${n} — купите ${need}</div>` : ''; }).join('');
       $('bWait').innerHTML = wait ? `<label style="margin-top:6px">Ждут места</label>${wait}` : '';
-      $('bInfo').innerHTML = (nm ? `Расставлено техники: ${nm}. ` : 'Техника не расставлена — в бой пойдёт вся, на стандартных местах. ') + `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
+      $('bInfo').innerHTML = `На этой карте: самолётов поместится ${cnt('runway') ? Math.min(jets, cnt('stand')) : 0} из ${jets}, Апачей ${Math.min(helis, cnt('helipad'))} из ${helis}, B-2 ${cnt('runway') ? Math.min(b2, cnt('b2hangar')) : 0} из ${b2}.` + (cnt('runway') ? '' : ' <b style="color:var(--red)">Без взлётной полосы самолёты не взлетят.</b>');
     },
     say(t) { if (t && t !== 'Сохранено') notify(t); else if (t) notify('Расстановка сохранена', 'ok'); },
   };
@@ -232,14 +253,14 @@ export function initAccount(G) {
     if (B.active() && dirty() && !await ask('Изменения не сохранены. Перейти?', 'Перейти', 'Остаться')) return;
     bMap = m; bSide = side; B.side(side); B.close(); B.open(m, prof, bui_api);
   }
-  const norm = list => JSON.stringify(list.map(it => (it.mid ? 'm' + it.mid : 'b' + it.id) + ':' + it.x + ',' + it.z + ',' + it.r).sort());
+  const norm = list => JSON.stringify(list.filter(it => it.id).map(it => 'b' + it.id + ':' + it.x + ',' + it.z + ',' + it.r).sort());
   const saved = () => prof.layouts[B.key()] || (bSide ? E.mirror(prof.layouts[bMap] || []) : []);
   const dirty = () => norm(B.ownItems()) !== norm(saved()) || (bSide && !prof.layouts[B.key()]);
   $('goBase').onclick = () => { G.showScreen(null); bui.classList.add('on'); bMap = 'valley'; bSide = 0; B.side(0); B.open(bMap, prof, bui_api); };
   let bSide = 0;
   $('bSide').querySelectorAll('button').forEach(b => b.onclick = () => switchMap(bMap, +b.dataset.s));
   $('bRot').onclick = () => B.rotate();
-  $('bRand').onclick = () => { const miss = B.randomize(); notify(miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Техника расставлена случайно — не забудьте сохранить', miss ? 'err' : 'ok'); };
+  $('bRand').onclick = () => { const miss = B.randomize(); notify(miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Постройки расставлены — не забудьте сохранить', miss ? 'err' : 'ok'); };
   $('bDel').onclick = () => B.remove();
   const saveBase = async () => { if (B.hasBad()) { bui_api.say('Сначала переставьте то, что отмечено красным'); return false; } const r = await call('layoutSave', { map: B.key(), items: B.items() }); if (r.err) { bui_api.say(r.err); return false; } prof = r.profile; return true; };
   $('bSave').onclick = async () => { if (await saveBase()) bui_api.say('Сохранено'); };
@@ -313,46 +334,8 @@ export function initAccount(G) {
   socket.on('pool', p => { pool = p; renderArmy(); });
   socket.on('room', () => setTimeout(renderArmy, 0));
   socket.on('startErr', e => notify(e, 'err', 'Бой не начался'));
-  // machines without a place on the battle's map and side
-  const unplaced = (map, side) => {
-    const key = map + (side ? '@1' : ''), lay = prof.layouts[key] || (side ? E.mirror(prof.layouts[map] || []) : []);
-    const placed = new Set(lay.filter(i => i.mid).map(i => i.mid));
-    return prof.machines.filter(m => E.CATALOG[m.kind].place && !placed.has(m.id) && !m.battle);
-  };
-  const askedFor = new Set();
-  const arr = el(`<div class="pscreen" id="arrange"><div class="card" style="width:min(720px,95vw)">
-    <h2>Техника не расставлена</h2><div class="sub2" id="arSub"></div>
-    <div class="items" id="arList" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr))"></div>
-    <div class="col4" style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
-      <button class="btn" id="arSelf" style="margin:0">Расставлю сам</button>
-      <button class="btn ghost" id="arRand" style="margin:0">🎲 Расставить случайно</button>
-      <button class="btn ghost" id="arLater" style="margin:0">Позже</button></div></div></div>`);
-  document.body.appendChild(arr);
-  function checkArrange() {
-    const room = G.room(), me = G.me();
-    if (!prof || !room || !me || room.state !== 'lobby' || B.active() || arr.classList.contains('on')) return;
-    const side = me.team, key = room.code + ':' + room.map + ':' + side;
-    if (askedFor.has(key)) return;
-    const list = unplaced(room.map, side); if (!list.length) return;
-    askedFor.add(key);
-    const by = {}; for (const m of list) by[m.kind] = (by[m.kind] || 0) + 1;
-    const mapName = (G.MAP_LIST.find(m => m.id === room.map) || {}).name || room.map;
-    $('arSub').innerHTML = `Карта «${esc(mapName)}», ваша сторона — <b>${side ? 'правая' : 'левая'}</b>. Эти машины ещё не стоят на своих местах:`;
-    $('arList').innerHTML = Object.entries(by).map(([k, n]) => `<div class="item"><img class="ic" src="thumbs/${k}.webp?v=1" alt=""><div class="nm">${E.CATALOG[k].name}</div><div class="pr">×${n}</div></div>`).join('');
-    arr.classList.add('on');
-    $('arSelf').onclick = () => { arr.classList.remove('on'); openBaseFor(room.map, side, true); };
-    $('arRand').onclick = async () => {
-      arr.classList.remove('on'); notify('Расставляем технику…', 'info', '');
-      openBaseFor(room.map, side, true); bui.classList.remove('on');
-      await new Promise(r => setTimeout(r, 60));
-      const miss = B.randomize(); const ok = await saveBase(); closeBase();
-      notify(!ok ? 'Не получилось расставить' : miss ? `Расставлено. Не нашлось места для ${miss} шт.` : 'Техника расставлена случайно', ok && !miss ? 'ok' : 'err');
-    };
-    $('arLater').onclick = () => arr.classList.remove('on');
-  }
-  socket.on('matchStart', () => { arr.classList.remove('on'); if (B.active()) { B.close(); bui.classList.remove('on'); fromLobby = false; } });
+  socket.on('matchStart', () => { if (B.active()) { B.close(); bui.classList.remove('on'); fromLobby = false; } });
   function renderArmy() {
-    setTimeout(checkArrange, 0);
     const room = G.room(), me = G.me();
     if (!room || !me || room.state !== 'lobby') { army.innerHTML = ''; return; }
     const team = me.team, mates = room.players.filter(p => p.team === team && !p.bot);
@@ -361,15 +344,42 @@ export function initAccount(G) {
     let html = `<label>Командир вашей команды</label><div class="cmdRow">${mates.map(p => `<button class="vbtn ${p.id === cmdId ? 'cmd' : ''} ${me.vote === p.id ? 'mine' : ''}" data-vote="${p.id}">${p.id === cmdId ? '★ ' : ''}${esc(p.name)} · ${votes(p.id)}</button>`).join('')}
       ${iAmCmd && mates.length > 1 ? `<span class="tip" style="font-size:11px;color:var(--dim);align-self:center">клик по голосу — проголосовать</span>` : ''}</div>`;
     if (iAmCmd && mates.length > 1) html += `<div class="cmdRow">${mates.filter(p => p.id !== me.id).map(p => `<button class="vbtn" data-give="${p.id}">Передать командование: ${esc(p.name)}</button>`).join('')}</div>`;
+    if (pool && pool.kinds) {
+      const ks = [...pool.kinds].sort((a, b) => MACHINE_ORDER.indexOf(a.kind) - MACHINE_ORDER.indexOf(b.kind));
+      const total = ks.reduce((a, k) => a + k.fit, 0);
+      html += `<label>Что берём в бой · ${total} машин${iAmCmd ? '' : ' <span style="text-transform:none;letter-spacing:0;font-weight:400">— выбирает командир</span>'}</label><div class="bring">${ks.map(k => {
+        const c = E.CATALOG[k.kind], spot = SPOT_OF[k.kind], out = k.on - k.fit;
+        let warn = '';
+        if (out > 0 && spot) {
+          const noRw = (k.kind === 'jet' || k.kind === 'b2') && !(pool.spots.runway > 0);
+          const sName = SPOT_ACC[spot], spare = (pool.owned[spot] || 0) > (pool.spots[spot] || 0);
+          warn = `<div class="warn">${out} шт. без места — ${noRw ? 'на базе нет взлётной полосы' : SPOT_NEED[spot]}</div>` + (iAmCmd ? (noRw
+            ? `<button class="btn ghost fix" data-base="1">Открыть «Мою базу»</button>`
+            : `<button class="btn fix" data-fix="${spot}">${spare ? 'Поставить ' + sName : 'Купить ' + sName + ' · ' + fmt(E.CATALOG[spot].price)}</button>`) : '');
+        }
+        return `<div class="bk ${out > 0 ? 'red' : ''}"><img src="thumbs/${k.kind}.webp?v=1" alt=""><div class="nm">${c.name}${warn}</div>
+          <div class="ct">${iAmCmd ? `<button data-cnt="${k.kind}" data-d="-1" ${k.on <= 0 ? 'disabled' : ''}>−</button>` : ''}<b>${k.on}/${k.have}</b>${iAmCmd ? `<button data-cnt="${k.kind}" data-d="1" ${k.on >= k.have ? 'disabled' : ''}>+</button>` : ''}</div></div>`;
+      }).join('') || '<div class="tip">Нет техники — купите её в магазине.</div>'}</div>`;
+    }
     html += `<div class="inv"><input class="txt" id="invName" maxlength="16" placeholder="Имя игрока"><button class="btn ghost" id="invMine">Позвать в команду</button><button class="btn ghost" id="invEnemy">Вызвать на бой</button></div><div class="msg" id="invMsg"></div>`;
     army.innerHTML = html;
     army.querySelectorAll('[data-vote]').forEach(b => b.onclick = () => socket.emit('vote', b.dataset.vote));
     army.querySelectorAll('[data-give]').forEach(b => b.onclick = () => socket.emit('giveCmd', b.dataset.give));
-    if (iAmCmd && pool) army.querySelectorAll('[data-mid]').forEach(b => b.onclick = () => {
-      const sel = new Set(pool.pool.filter(m => m.on).map(m => m.mid)), id = +b.dataset.mid;
-      if (sel.has(id)) sel.delete(id); else sel.add(id);
-      socket.emit('setArmy', [...sel]);
-    });
+    if (iAmCmd && pool && pool.kinds) {
+      army.querySelectorAll('[data-cnt]').forEach(b => b.onclick = () => {
+        const counts = {}; for (const k of pool.kinds) counts[k.kind] = k.on;
+        counts[b.dataset.cnt] = Math.max(0, counts[b.dataset.cnt] + +b.dataset.d);
+        for (const k of pool.kinds) if (k.kind === b.dataset.cnt) k.on = counts[k.kind];        // show it at once
+        renderArmy(); socket.emit('setArmy', counts);
+      });
+      army.querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => {
+        b.disabled = true; const r = await call('spotFix', { kind: b.dataset.fix }); b.disabled = false;
+        if (r.err) return notify(r.err);
+        if (r.profile) { prof = r.profile; renderBar(); }
+        notify(E.CATALOG[b.dataset.fix].name + (r.bought ? ' куплена и поставлена' : ' поставлена') + ' на базу', 'ok');
+      });
+      army.querySelectorAll('[data-base]').forEach(b => b.onclick = () => { const room = G.room(), me = G.me(); if (room && me) openBaseFor(room.map, me.team, true); });
+    }
     const inv = async team => { const r = await call('invite', { name: $('invName').value, team }); notify(r.err || 'Приглашение отправлено', r.err ? 'err' : 'ok'); };
     $('invMine').onclick = () => inv('mine'); $('invEnemy').onclick = () => inv('enemy');
   }
@@ -398,12 +408,18 @@ export function initAccount(G) {
 
   // ── result: what the battle earned ──
   socket.on('matchEnd', d => {
-    if (!prof || !d || !d.money) return;
+    if (!prof || !d) return; d.money = d.money || {};
     const m = d.money[prof.id] || 0;
     setTimeout(() => {
       const sub = $('resSub'); if (!sub) return;
       const old = document.querySelector('.resMoney'); if (old) old.remove();
       sub.after(el(`<div class="resMoney ${m > 0 ? 'pos' : m < 0 ? 'neg' : ''}">${m > 0 ? '+' : ''}${fmt(m)}${d.draw ? ' · ничья' : ''}</div>`));
+      const old2 = document.querySelector('.resRep'); if (old2) old2.remove();
+      const rp = (d.report || {})[prof.id] || {}, me = G.me(), prac = me && d.practice && d.practice[me.team];
+      const list = o => Object.entries(o || {}).sort((a, b) => MACHINE_ORDER.indexOf(a[0]) - MACHINE_ORDER.indexOf(b[0])).map(([k, n]) => `<span>${(E.CATALOG[k] || { name: k }).name} ×${n}</span>`).join(', ');
+      const rows = [['Уничтожено', list(rp.kills)], ['Потеряно', list(rp.lost)], ['Подбито, но вернётся', list(rp.saved)]].filter(r => r[1]);
+      document.querySelector('.resMoney').after(el(`<div class="resRep">${rows.map(r => `<div class="ln"><span class="t">${r[0]}</span>${r[1]}</div>`).join('') || '<div class="ln" style="justify-content:center;color:var(--dim)">Без потерь и побед</div>'}
+        ${prac ? '<div class="ln" style="justify-content:center;color:var(--green);margin-top:6px">Бой с ботами — учебный: ваша техника не теряется</div>' : ''}</div>`));
     }, 50);
   });
 }

@@ -17,3 +17,9 @@ What is new in this version
 Run locally
   DATABASE_URL=postgres://user:pass@host:5432/db npm start
 Deploy: Railway, with a Postgres service; the game service gets DATABASE_URL=${{Postgres.DATABASE_URL}}.
+
+Update (Dec 7): battles against bots only are practice — nothing is lost for good. In the lobby the commander picks how many
+of each machine go to the battle; the game places them itself. Aircraft without a spot show in red with a one-click
+«Поставить / Купить» for the stand, helipad or B-2 hangar (placed automatically from spots.json, the checked places near
+the runway on every map and side). The shop has quantity steppers; buying aircraft buys and places a missing spot too.
+The result screen lists what you destroyed, lost, and what got hit but comes back.

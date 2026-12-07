@@ -275,10 +275,12 @@ async function sendPools(r) {
   for (const t of [0, 1]) {
     try {
       const P = await teamPool(r, t);
-      const sel = r.army && r.army[t] ? r.army[t] : null;
-      const chosen = sel ? P.pool.filter(m => sel.includes(m.mid)) : defaultPick(P);
-      const fit = new Set(fitArmy(chosen, P.spots || {}).map(m => m.mid));
-      const data = { team: t, cmd: P.cmd || null, spots: P.spots || {}, pool: P.pool.map(m => ({ ...m, on: chosen.includes(m), fits: fit.has(m.mid) })) };
+      const chosen = pickArmy(P, r.army && r.army[t]);
+      const fit = fitArmy(chosen, P.spots || {}), kinds = {};
+      for (const m of P.pool) (kinds[m.kind] = kinds[m.kind] || { kind: m.kind, have: 0, on: 0, fit: 0 }).have++;
+      for (const m of chosen) kinds[m.kind].on++;
+      for (const m of fit) kinds[m.kind].fit++;
+      const data = { team: t, cmd: P.cmd || null, spots: P.spots || {}, owned: P.owned || {}, kinds: Object.values(kinds), key: r.map + (t ? '@1' : '') };
       for (const p of r.players.values()) if (p.team === t && !p.away) io.to(p.id).emit('pool', data);
     } catch (e) { console.error('pool', e); }
   }
@@ -332,17 +334,20 @@ async function teamPool(r, t) {
     if (out.some(m => m.owner === p.uid)) continue;
     for (const m of await db.machinesOf(p.uid)) if (!m.battle && (p.uid === cmd.uid || m.shared)) out.push({ mid: m.id, kind: m.kind, owner: p.uid, ownerName: p.name });
   }
-  const lay = await db.layoutOf(cmd.uid, r.map, t), spots = {}, starts = await db.spotsOf(cmd.uid, r.map, t);
+  const lay = await db.layoutOf(cmd.uid, r.map, t), spots = {};
   for (const b of lay) spots[b.k] = (spots[b.k] || 0) + 1;
-  for (const m of out) if (m.owner === cmd.uid && starts[m.mid]) m.start = starts[m.mid];
-  return { pool: out, spots, cmd: cmd.id, cmdUid: cmd.uid, layout: lay };
+  // the commander's own machines first, then the shared ones
+  out.sort((a, b) => (a.owner === cmd.uid ? 0 : 1) - (b.owner === cmd.uid ? 0 : 1) || a.mid - b.mid);
+  const owned = {}; for (const b of await db.buildingsOf(cmd.uid)) owned[b.kind] = (owned[b.kind] || 0) + 1;
+  return { pool: out, spots, owned, cmd: cmd.id, cmdUid: cmd.uid, layout: lay };
 }
-// without the commander's choice: if he has set start spots for machines on this map, those machines (and the aircraft,
-// which start on their own stands); otherwise everything
-function defaultPick(P) {
-  if (!P.pool.some(m => m.start)) return P.pool;
-  return P.pool.filter(m => m.start || !E.CATALOG[m.kind].place || m.owner !== P.cmdUid);
+// the commander's choice is a count per kind; without one, everything goes
+function pickArmy(P, counts) {
+  if (!counts) return P.pool;
+  const n = {};
+  return P.pool.filter(m => { n[m.kind] = (n[m.kind] || 0) + 1; return n[m.kind] <= (counts[m.kind] || 0); });
 }
+function defaultPick(P) { return P.pool; }
 // what fits: aircraft need their spots (and jets and the B-2 a runway)
 function fitArmy(list, spots) {
   const cap = { jet: spots.runway ? spots.stand || 0 : 0, b2: spots.runway ? spots.b2hangar || 0 : 0, heli: spots.helipad || 0 }, n = {};
@@ -358,7 +363,7 @@ async function prepareForces(r) {
       forces[t] = virtualForce(t); continue;                      // bots only: their own standard army
     }
     const P = await teamPool(r, t);
-    const chosen = (r.army && r.army[t]) ? P.pool.filter(m => r.army[t].includes(m.mid)) : defaultPick(P);
+    const chosen = pickArmy(P, r.army && r.army[t]);
     const army = fitArmy(chosen, P.spots || {});
     if (!army.length) return { err: 'У команды ' + (t ? 'синих' : 'красных') + ' нет машин для боя — купите их в магазине' };
     forces[t] = { army, base: P.layout, baseOwner: P.cmdUid };
@@ -377,7 +382,7 @@ async function startMatch(r) {
   r.seed = Math.floor(Math.random() * 1e9);
   const built = buildForces(r, prep.forces);
   r.vehicles = built.vehicles; r.bases = built.bases; r.hangars = built.hangars;
-  r.startUids = prep.uids; r.earn = [0, 0]; r.transfers = []; r.ukills = {}; r.emptySince = 0;
+  r.startUids = prep.uids; r.earn = [0, 0]; r.transfers = []; r.ukills = {}; r.report = {}; r.emptySince = 0;
   countMachines(r);
   r.animals = makeAnimals(r.map);
   for (const p of r.players.values()) { p.kills = 0; p.deaths = 0; p.dmg = 0; p.vid = null; }
@@ -429,20 +434,31 @@ async function endMatch(r, draw, forced) {
     await db.settle({ credits, wins: winner >= 0 ? su[winner] : [], losses: winner >= 0 ? su[1 - winner] : [], kills: r.ukills || {} });
     await db.freeMachines(r.code);
   } catch (e) { console.error('settle failed', r.code, e); }
-  io.to(r.code).emit('matchEnd', { winner, tickets: r.tickets, money, draw: winner < 0, surrender: forced === 0 || forced === 1 });
+  io.to(r.code).emit('matchEnd', { winner, tickets: r.tickets, money, report: r.report || {}, practice: [practice(r, 0) && su[0].length > 0, practice(r, 1) && su[1].length > 0], draw: winner < 0, surrender: forced === 0 || forced === 1 });
   for (const p of r.players.values()) if (p.uid) pushProfile(p.uid);
   broadcastRoom(r);
 }
 // money and losses as machines go down
+// a battle against bots only is practice for that side: its machines come back whatever happens
+const practice = (r, t) => !((r.startUids || [[], []])[1 - t] || []).length;
+function note(r, uid, what, kind) {
+  if (!uid || !kind) return;
+  const rep = (r.report = r.report || {})[uid] = r.report[uid] || { kills: {}, lost: {}, saved: {} };
+  rep[what][kind] = (rep[what][kind] || 0) + 1;
+}
 function onDestroyed(r, v, killer) {
-  if (v.mid) db.destroyMachine(v.mid).catch(e => console.error(e));
-  if (v.bid) db.destroyBuilding(v.bid).catch(e => console.error(e));
+  const kind = v.kind || kindOf(v), keep = practice(r, v.team);
+  if (!keep) {
+    if (v.mid) db.destroyMachine(v.mid).catch(e => console.error(e));
+    if (v.bid) db.destroyBuilding(v.bid).catch(e => console.error(e));
+  }
+  if (v.owner && (v.mid || v.bid)) note(r, v.owner, keep ? 'saved' : 'lost', kind);
   const price = (E.CATALOG[v.kind] || {}).price || 0, su = r.startUids || [[], []];
   if (!killer || !price) return;
   if (killer.team !== v.team) {
-    if (killer.uid) r.ukills[killer.uid] = (r.ukills[killer.uid] || 0) + 1;
+    if (killer.uid) { r.ukills[killer.uid] = (r.ukills[killer.uid] || 0) + 1; note(r, killer.uid, 'kills', kind); }
     if (su[killer.team].length) r.earn[killer.team] += Math.round(price * (su[v.team].length ? E.PAY_RATE : E.BOT_RATE));
-  } else if (killer.uid && v.owner && v.owner !== killer.uid) r.transfers.push({ from: killer.uid, to: v.owner, amount: price });
+  } else if (killer.uid && v.owner && v.owner !== killer.uid && !keep) r.transfers.push({ from: killer.uid, to: v.owner, amount: price });
 }
 function botLost(r, v, by) {
   const mem = (r.botMem = r.botMem || [{ loss: [], killer: [] }, { loss: [], killer: [] }])[v.team], now = Date.now();
@@ -526,7 +542,7 @@ io.on('connection', socket => {
   socket.on('auth', guard(async d => { const u = await db.userByToken(d.token); return u ? signIn(u) : { err: 'Сессия истекла' }; }));
   socket.on('logout', guard(async d => { if (d.token) await db.logout(d.token); const u = user(); if (u) { const set = onlineUsers.get(u.id); if (set) set.delete(socket); } socket.data.user = null; return { ok: true }; }));
   socket.on('profile', authed(async (d, uid) => refresh(uid)));
-  socket.on('buy', authed(async (d, uid) => { const r = await db.buy(uid, String(d.kind), d.n); return r.err ? r : refresh(uid); }));
+  socket.on('buy', authed(async (d, uid) => { const r = await db.buy(uid, String(d.kind), d.n); return r.err ? r : { ...(await refresh(uid)), extra: r.extra, spot: r.spot }; }));
   socket.on('buySet', authed(async (d, uid) => {
     const set = Object.entries(E.STANDARD_ARMY), cost = set.reduce((a, [k, n]) => a + E.CATALOG[k].price * n, 0), b = await db.balanceOf(uid);
     if (b.balance < cost) return { err: 'Не хватает денег на весь набор' };
@@ -654,10 +670,22 @@ io.on('connection', socket => {
     for (const q of room.players.values()) if (q.team === p.team) q.vote = null;
     room.cmdPick[p.team] = id; broadcastRoom(room); sendPools(room);
   });
-  socket.on('setArmy', mids => {
-    const p = me(); if (!p || room.state !== 'lobby' || electCmd(room, p.team) !== p.id || !Array.isArray(mids)) return;
-    room.army = room.army || [null, null]; room.army[p.team] = mids.slice(0, 300).map(Number).filter(Number.isFinite);
+  // the commander: how many of each kind go to the battle
+  socket.on('setArmy', counts => {
+    const p = me(); if (!p || room.state !== 'lobby' || electCmd(room, p.team) !== p.id || !counts || typeof counts !== 'object') return;
+    const c = {}; for (const k of Object.keys(E.CATALOG)) if (E.CATALOG[k].cat === 'machine') c[k] = Math.max(0, Math.min(300, counts[k] | 0));
+    room.army = room.army || [null, null]; room.army[p.team] = c;
     sendPools(room);
+  });
+  // the commander puts a missing aircraft spot on his base (or buys it right away)
+  socket.on('spotFix', async (d, cb) => {
+    const p = me(); if (typeof cb !== 'function') return;
+    if (!p || !p.uid || room.state !== 'lobby' || electCmd(room, p.team) !== p.id) return cb({ err: 'Только командир' });
+    try {
+      const r = await db.spotFix(p.uid, String(d && d.kind), room.map + (p.team ? '@1' : ''));
+      if (r.err) return cb(r);
+      cb({ ok: true, bought: r.bought, profile: await db.profile(p.uid) }); sendPools(room);
+    } catch (e) { console.error(e); cb({ err: 'Ошибка сервера' }); }
   });
   socket.on('setMode', () => {});
   // the host picks the map in the lobby
@@ -848,7 +876,7 @@ io.on('connection', socket => {
       const cur = hg.busy; hg.busy = null; hg.prog = 0;
       if (cur) io.to(room.code).emit('repair', { vid: cur, state: 'lost', prog: 0 });
       io.to(room.code).emit('hangarDown', { team: hg.team, idx: hg.idx, by: p.id });
-      if (hg.bid) db.destroyBuilding(hg.bid).catch(e => console.error(e));
+      if (hg.bid && !practice(room, hg.team)) db.destroyBuilding(hg.bid).catch(e => console.error(e));
       if ((room.startUids || [[], []])[p.team].length) room.earn[p.team] += Math.round(E.CATALOG.repair.price * ((room.startUids[hg.team] || []).length ? E.PAY_RATE : E.BOT_RATE));
     }
     io.to(room.code).emit('hangar', hangarState(hg));
