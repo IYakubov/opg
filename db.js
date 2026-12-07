@@ -43,6 +43,28 @@ async function init() {
   `);
   // a server that stopped mid-battle: those battles are over (a draw), every surviving machine is free again
   await q(`UPDATE machines SET battle = NULL WHERE battle IS NOT NULL`);
+  await q(`CREATE TABLE IF NOT EXISTS admin_done (key TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  // one-off admin task: ADMIN_REFUND="name1,name2@tag" takes away all machines of those players and gives back their
+  // full price; done once per tag (the key is kept in admin_done)
+  const task = process.env.ADMIN_REFUND;
+  if (task) {
+    const [names, tag] = task.split('@');
+    for (const name of names.split(',').map(x => x.trim()).filter(Boolean)) {
+      const key = 'refund:' + name.toLowerCase() + ':' + (tag || '1');
+      if ((await q('SELECT 1 FROM admin_done WHERE key = $1', [key])).rows.length) continue;
+      const u = await userId(name);
+      if (!u) { console.log('admin refund: no player', name); continue; }
+      await tx(async c => {
+        const ms = (await c.query('SELECT id, kind FROM machines WHERE user_id = $1', [u.id])).rows;
+        const sum = ms.reduce((s, m) => s + (E.CATALOG[m.kind] ? E.CATALOG[m.kind].price : 0), 0);
+        await c.query('DELETE FROM machines WHERE user_id = $1', [u.id]);
+        await c.query(`UPDATE layouts SET items = COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(items) e WHERE e->>'mid' IS NULL), '[]'::jsonb) WHERE user_id = $1`, [u.id]);
+        if (sum) await credit(c, u.id, sum, 'Возврат: вся техника снята, деньги возвращены');
+        await c.query('INSERT INTO admin_done (key) VALUES ($1)', [key]);
+        console.log('admin refund:', u.username, ms.length, 'machines,', sum);
+      });
+    }
+  }
 }
 
 // ── passwords: scrypt with a per-user salt ──
