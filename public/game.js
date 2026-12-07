@@ -1081,7 +1081,7 @@ function buildWorld(seed) {
         g.add(flat(ex * 2 - 4, ez * 2, mA, 0.04));
         const R = 21, Lh = ez * 2 - 4;
         const arch = new THREE.Mesh(new THREE.CylinderGeometry(R, R, Lh, 18, 1, true, -Math.PI / 2, Math.PI), M(0x80878a, { metalness: .4, roughness: .55, side: THREE.DoubleSide }));
-        arch.rotation.x = Math.PI / 2; arch.rotation.y = Math.PI / 2; arch.castShadow = true; arch.receiveShadow = true; g.add(arch);
+        arch.rotation.set(-Math.PI / 2, 0, 0); arch.castShadow = true; arch.receiveShadow = true; g.add(arch);
         const sw = (b.r & 1) ? [Lh / 2, 1.5] : [1.5, Lh / 2];
         for (const sx of [-1, 1]) { const p = new THREE.Vector3(sx * R, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), rot); boxes.push({ x: b.x + p.x, z: b.z + p.z, hx: sw[0], hz: sw[1], y0: -5, y1: y + 14 }); }
       } else if (b.k === 'repair') {
@@ -1090,7 +1090,7 @@ function buildWorld(seed) {
         const pad = new THREE.Mesh(new THREE.BoxGeometry(L + 8, 0.3, R * 2 + 4), mConc); pad.position.y = 0.05; pad.receiveShadow = true; g.add(pad);
         for (let i = -3; i <= 3; i++) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.04, 6), M(0xd9b02a)); st.position.set(i * 4.6, 0.22, 0); g.add(st); }
         const roofM = M(0x7c8487, { metalness: .45, roughness: .5, side: THREE.DoubleSide });
-        const roof = new THREE.Mesh(new THREE.CylinderGeometry(R, R, L, 20, 1, true, -Math.PI / 2, Math.PI), roofM); roof.rotation.z = Math.PI / 2; roof.position.y = 2.5; roof.castShadow = true; roof.receiveShadow = true; g.add(roof);
+        const roof = new THREE.Mesh(new THREE.CylinderGeometry(R, R, L, 20, 1, true, -Math.PI / 2, Math.PI), roofM); roof.rotation.set(-Math.PI / 2, Math.PI / 2, 0, 'YXZ'); roof.position.y = 2.5; roof.castShadow = true; roof.receiveShadow = true; g.add(roof);
         for (const sz of [-1, 1]) {
           const wall = new THREE.Mesh(new THREE.BoxGeometry(L, 2.5, 0.8), mConc); wall.position.set(0, 1.25, sz * R); wall.castShadow = true; g.add(wall);
           const stripe = new THREE.Mesh(new THREE.BoxGeometry(L + 0.2, 0.9, 0.1), M(TEAM_COL[team])); stripe.position.set(0, 1.9, sz * (R + 0.45)); g.add(stripe);

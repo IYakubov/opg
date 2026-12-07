@@ -34,10 +34,10 @@ export function initAccount(G) {
     .stabs{display:flex;gap:6px;margin:10px 0 14px;flex-wrap:wrap}.stabs button{flex:1;margin:0;padding:11px 8px;font-size:10px}.stabs button.on{background:var(--acc);color:#1a1a16}
     .items{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
     .item{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px}
-    .item .ic{font-size:22px;line-height:1}.item .nm{font:800 12px Unbounded}.item .pr{color:var(--acc);font:800 13px Unbounded}.item .ds{color:var(--dim);font-size:11px;min-height:28px}
+    .item .ic{width:100%;aspect-ratio:3/2;object-fit:contain;border-radius:8px;background:radial-gradient(ellipse at 50% 60%,rgba(255,255,255,.07),rgba(0,0,0,0) 70%)}.item .nm{font:800 12px Unbounded}.item .pr{color:var(--acc);font:800 13px Unbounded}.item .ds{color:var(--dim);font-size:11px;min-height:28px}
     .item .own{font-size:11px;color:var(--txt)}.item .row2{display:flex;gap:6px}.item .row2 .btn{margin:0;padding:9px 6px;font-size:10px}
     .hgList{display:flex;flex-direction:column;gap:6px}.hg{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);font-size:12px}
-    .hg .nm{flex:1}.hg .xbtn{white-space:nowrap}.hg .busy{color:var(--dim);font-size:11px}
+    .hg .nm{flex:1}.hg img{width:54px;height:36px;object-fit:contain;flex:none}.hg .xbtn{white-space:nowrap}.hg .busy{color:var(--dim);font-size:11px}
     .sw{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);cursor:pointer;white-space:nowrap}.sw input{accent-color:var(--acc)}
     .msg{min-height:18px;margin-top:10px;font-size:12px;color:var(--red)}.msg.ok{color:var(--green)}
     #builderUI{position:fixed;top:12px;left:12px;bottom:12px;width:300px;z-index:25;display:none;flex-direction:column;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;overflow-y:auto;text-align:left}
@@ -150,9 +150,9 @@ export function initAccount(G) {
     const body = $('shBody');
     if (shopTab === 'm' || shopTab === 'b') {
       const list = shopTab === 'm' ? MACHINE_ORDER : BUILD_ORDER;
-      const std = shopTab === 'm' ? `<div class="item" style="grid-column:1/-1;flex-direction:row;align-items:center;gap:14px"><div style="flex:1"><div class="nm">Стандартный набор</div><div class="ds">${Object.entries(E.STANDARD_ARMY).map(([k, n]) => E.CATALOG[k].name + ' ×' + n).join(', ')}</div></div><div class="pr">${fmt(E.START_BALANCE)}</div><button class="btn" data-set="1" style="width:auto;margin:0">Купить всё</button></div>` : '';
+      const std = shopTab === 'm' ? `<div class="item" style="grid-column:1/-1;flex-direction:row;align-items:center;gap:14px"><div style="display:flex;flex:none">${['ship', 'b2', 'jet', 'tank'].map(k => `<img src="thumbs/${k}.webp?v=1" alt="" style="width:76px;height:50px;object-fit:contain;margin-right:-14px">`).join('')}</div><div style="flex:1;padding-left:14px"><div class="nm">Стандартный набор</div><div class="ds">${Object.entries(E.STANDARD_ARMY).map(([k, n]) => E.CATALOG[k].name + ' ×' + n).join(', ')}</div></div><div class="pr">${fmt(E.START_BALANCE)}</div><button class="btn" data-set="1" style="width:auto;margin:0">Купить всё</button></div>` : '';
       body.innerHTML = `<div class="items">${std}${list.map(k => { const c = E.CATALOG[k]; return `<div class="item">
-        <div class="ic">${KIND_ICON[k]}</div><div class="nm">${c.name}</div><div class="pr">${fmt(c.price)}</div>
+        <img class="ic" src="thumbs/${k}.webp?v=1" alt="${c.name}" loading="lazy"><div class="nm">${c.name}</div><div class="pr">${fmt(c.price)}</div>
         <div class="ds">${c.desc || needsText(k)}</div><div class="own">У вас: ${own(k)}</div>
         <div class="row2"><button class="btn" data-buy="${k}">Купить</button>${k === 'drone' || k === 'mg' ? `<button class="btn ghost" data-buy="${k}" data-n="5">×5</button>` : ''}</div></div>`; }).join('')}</div>`;
       body.querySelectorAll('[data-buy]').forEach(b => b.onclick = async () => { const r = await call('buy', { kind: b.dataset.buy, n: +(b.dataset.n || 1) }); if (r.err) return say(r.err); prof = r.profile; say('Куплено: ' + E.CATALOG[b.dataset.buy].name, true); renderShop(); renderBar(); });
@@ -161,10 +161,10 @@ export function initAccount(G) {
       const ms = [...prof.machines].sort((a, b) => MACHINE_ORDER.indexOf(a.kind) - MACHINE_ORDER.indexOf(b.kind));
       const bs = [...prof.buildings].sort((a, b) => BUILD_ORDER.indexOf(a.kind) - BUILD_ORDER.indexOf(b.kind));
       const placedOn = id => Object.entries(prof.layouts).filter(([, items]) => items.some(it => it.id === id)).length;
-      body.innerHTML = `<label>Техника (${ms.length})</label><div class="hgList">${ms.map(m => `<div class="hg"><span>${KIND_ICON[m.kind]}</span><span class="nm">${E.CATALOG[m.kind].name} <small style="color:var(--dim)">#${m.id}</small>${m.battle ? ' <span class="busy">· в бою</span>' : ''}</span>
+      body.innerHTML = `<label>Техника (${ms.length})</label><div class="hgList">${ms.map(m => `<div class="hg"><img src="thumbs/${m.kind}.webp?v=1" alt="" loading="lazy"><span class="nm">${E.CATALOG[m.kind].name} <small style="color:var(--dim)">#${m.id}</small>${m.battle ? ' <span class="busy">· в бою</span>' : ''}</span>
           <label class="sw" title="Командир вашей команды сможет взять её в бой"><input type="checkbox" data-share="${m.id}" ${m.shared ? 'checked' : ''}>для командного боя</label>
           <button class="xbtn" data-sellm="${m.id}">Продать ${fmt(E.CATALOG[m.kind].price * E.SELL_RATE)}</button></div>`).join('') || '<div class="hg">Пусто — купите технику во вкладке «Техника»</div>'}</div>
-        <div style="height:14px"></div><label>Постройки (${bs.length})</label><div class="hgList">${bs.map(b => `<div class="hg"><span>${KIND_ICON[b.kind]}</span><span class="nm">${E.CATALOG[b.kind].name} <small style="color:var(--dim)">#${b.id} · на картах: ${placedOn(b.id)} из 3</small></span>
+        <div style="height:14px"></div><label>Постройки (${bs.length})</label><div class="hgList">${bs.map(b => `<div class="hg"><img src="thumbs/${b.kind}.webp?v=1" alt="" loading="lazy"><span class="nm">${E.CATALOG[b.kind].name} <small style="color:var(--dim)">#${b.id} · на картах: ${placedOn(b.id)} из 3</small></span>
           <button class="xbtn" data-sellb="${b.id}">Продать ${fmt(E.CATALOG[b.kind].price * E.SELL_RATE)}</button></div>`).join('') || '<div class="hg">Нет построек</div>'}</div>
         ${prof.balance < E.LOAN && prof.loan <= 0 ? `<div style="height:14px"></div><button class="btn" id="takeLoan">Взять кредит до ${fmt(E.LOAN)} (без процентов)</button>` : ''}`;
       body.querySelectorAll('[data-share]').forEach(b => b.onchange = async () => { const r = await call('share', { id: +b.dataset.share, on: b.checked }); if (r.profile) prof = r.profile; });
@@ -198,7 +198,7 @@ export function initAccount(G) {
       const placed = new Set([...b.items.map(i => i.id), ...(b.hold ? [b.hold.id] : [])]);
       const free = prof.buildings.filter(x => !placed.has(x.id)), byK = {};
       for (const x of free) (byK[x.kind] = byK[x.kind] || []).push(x.id);
-      $('bPal').innerHTML = BUILD_ORDER.filter(k => byK[k]).map(k => `<button class="btn ghost" data-k="${k}"><span>${KIND_ICON[k]} ${E.CATALOG[k].name}</span><b>×${byK[k].length}</b></button>`).join('') || '<div class="tip">Всё размещено. Новые постройки — в магазине.</div>';
+      $('bPal').innerHTML = BUILD_ORDER.filter(k => byK[k]).map(k => `<button class="btn ghost" data-k="${k}"><span style="display:flex;align-items:center;gap:8px"><img src="thumbs/${k}.webp?v=1" alt="" style="width:42px;height:28px;object-fit:contain">${E.CATALOG[k].name}</span><b>×${byK[k].length}</b></button>`).join('') || '<div class="tip">Всё размещено. Новые постройки — в магазине.</div>';
       $('bPal').querySelectorAll('button').forEach(x => x.onclick = () => B.take(byK[x.dataset.k][0], x.dataset.k));
       const it = b.hold || b.sel;
       $('bBad').textContent = it && it.bad ? 'Нельзя: ' + it.bad : b.items.some(i => i.bad) ? 'Есть постройки на плохом месте — переставьте их' : '';
