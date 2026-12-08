@@ -90,6 +90,21 @@ function iceBlueSpot(type, x, z, skin) {
 // ground machines without a set place park in rows behind the barracks
 const inside = (b, x, z, m) => { const [hx, hz] = E.ext(b.k, b.r); return Math.abs(x - b.x) < hx + m && Math.abs(z - b.z) < hz + m; };
 // build the battle's vehicles: per team a list of { kind, mid, owner } and a base (red frame)
+// an aircraft on a stand looks down its taxiway to the nearest runway; a B-2 in its hangar out of whichever open end is closer
+function faceRunway(b, base) {
+  const own = b.r * Math.PI / 2;
+  if (b.k === 'helipad') return own;
+  let best = null;
+  for (const rw of base.filter(x => x.k === 'runway')) {
+    const [rx, rz] = E.ext('runway', rw.r), px = Math.max(rw.x - rx + 6, Math.min(rw.x + rx - 6, b.x)), pz = Math.max(rw.z - rz + 6, Math.min(rw.z + rz - 6, b.z));
+    const d = Math.hypot(px - b.x, pz - b.z); if (!best || d < best.d) best = { d, px, pz };
+  }
+  if (!best || best.d < 1) return own;
+  const yaw = Math.atan2(best.px - b.x, best.pz - b.z);
+  if (b.k !== 'b2hangar') return yaw;
+  const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+  return Math.abs(wrap(yaw - own)) <= Math.PI / 2 ? own : own + Math.PI;
+}
 function buildForces(r, forces) {
   const vs = [], bases = [[], []], hangars = [];
   for (const team of [0, 1]) {
@@ -106,7 +121,7 @@ function buildForces(r, forces) {
       cnt[m.kind] = (cnt[m.kind] || 0) + 1;
       let sp;
       const spotKind = m.kind === 'jet' ? 'stand' : m.kind === 'heli' ? 'helipad' : m.kind === 'b2' ? 'b2hangar' : null;
-      if (spotKind) { const b = spots[spotKind][used[spotKind]++]; if (!b) continue; sp = { x: b.x, z: b.z, yaw: b.r * Math.PI / 2 }; }
+      if (spotKind) { const b = spots[spotKind][used[spotKind]++]; if (!b) continue; sp = { x: b.x, z: b.z, yaw: faceRunway(b, base) }; }
       else if (m.start) sp = { x: m.start.x, z: m.start.z, yaw: m.start.r * Math.PI / 2 };
       else { sp = autos.get(m); if (!sp) continue; }
       const vid = `${team}${m.kind}${cnt[m.kind]}`;

@@ -858,7 +858,29 @@ function defBases() { const d = ECON.defaultLayout(); return [d.map(b => ({ ...b
 const bldOf = (team, k) => ((BLD || (BLD = defBases()))[team] || []).filter(b => !k || b.k === k);
 const bExt = b => ECON.ext(b.k, b.r);
 const inBld = (b, x, z, m = 0) => { const [hx, hz] = bExt(b); return Math.abs(x - b.x) < hx + m && Math.abs(z - b.z) < hz + m; };
-const anyBld = (x, z, m = 0) => [0, 1].some(t => bldOf(t).some(b => inBld(b, x, z, m)));
+// taxiways from each aircraft stand / B-2 hangar to the nearest runway: {ax, az, dx, dz, len, hw, team}
+let TAXI = [];
+function taxiways() {
+  const out = [];
+  for (const team of [0, 1]) {
+    const rws = bldOf(team, 'runway');
+    for (const b of bldOf(team)) {
+      if (b.k !== 'stand' && b.k !== 'b2hangar' || !rws.length) continue;
+      let best = null;
+      for (const rw of rws) {
+        const [rx, rz] = bExt(rw), px = Math.max(rw.x - rx + 6, Math.min(rw.x + rx - 6, b.x)), pz = Math.max(rw.z - rz + 6, Math.min(rw.z + rz - 6, b.z));
+        const d = Math.hypot(px - b.x, pz - b.z); if (!best || d < best.d) best = { d, px, pz, rw };
+      }
+      if (!best || best.d < 1 || best.d > 450) continue;
+      const [hx, hz] = bExt(b);
+      out.push({ team, b, rw: best.rw, ax: b.x, az: b.z, dx: (best.px - b.x) / best.d, dz: (best.pz - b.z) / best.d, len: best.d, hw: Math.max(9, Math.min(hx, hz) * (b.k === 'b2hangar' ? 0.9 : 0.6)) });
+    }
+  }
+  return out;
+}
+// distance from a point to a taxiway's centre line, and how far along it (0..1)
+const taxiD = (s, x, z) => { const t = Math.max(0, Math.min(s.len, (x - s.ax) * s.dx + (z - s.az) * s.dz)); return [Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t), t / s.len]; };
+const anyBld = (x, z, m = 0) => [0, 1].some(t => bldOf(t).some(b => inBld(b, x, z, m))) || TAXI.some(s => taxiD(s, x, z)[0] < s.hw + m);
 const VALLEY_ROAD = x => 60 + Math.sin(x * 0.004) * 80;
 let roadZ = VALLEY_ROAD;
 // fixed town sites (the terrain is flattened under them; the same every match)
@@ -911,17 +933,37 @@ function buildWorld(seed) {
 
   // building sites: each levelled at the average height of its footprint (never below the shore), blending out over 40 m
   { const H0 = H, pads = [];
-    for (const t of [0, 1]) for (const b of bldOf(t)) {
+    for (const t of [0, 1]) for (const b of [...bldOf(t, 'runway'), ...bldOf(t).filter(q => q.k !== 'runway')]) {
       if (b.k === 'mg') { b.y = H0(b.x, b.z); continue; }
       const [hx, hz] = bExt(b); let s = 0, n = 0;
       for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) { s += H0(b.x + i / 4 * hx, b.z + k / 4 * hz); n++; }
-      b.y = Math.max(2.5, s / n); pads.push({ x: b.x, z: b.z, hx: hx + 4, hz: hz + 4, y: b.y });
+      b.y = Math.max(2.5, s / n);
+      // aircraft stands and B-2 hangars sit at their runway's height, so the taxiway between them is level
+      if (b.k === 'stand' || b.k === 'b2hangar') {
+        let best = null; for (const rw of bldOf(t, 'runway')) { const d = Math.hypot(rw.x - b.x, rw.z - b.z); if (!best || d < best.d) best = { d, rw }; }
+        if (best && best.d < 700) b.y = best.rw.y;
+      }
+      pads.push({ x: b.x, z: b.z, hx: hx + 4, hz: hz + 4, y: b.y });
     }
     if (pads.length) H = (x, z) => {
       let h = H0(x, z);
       for (const p of pads) {
         const d = Math.hypot(Math.max(0, Math.abs(x - p.x) - p.hx), Math.max(0, Math.abs(z - p.z) - p.hz));
         if (d < 40) h = lerp(h, p.y, 1 - smooth(0, 40, d));
+      }
+      return h;
+    };
+  }
+  // taxiways: level and smooth from the stand's height to the runway's, blending out over 30 m
+  TAXI = taxiways();
+  if (TAXI.length) { const H1 = H;
+    for (const s of TAXI) { s.ya = s.b.y ?? H1(s.ax, s.az); s.yb = s.rw.y ?? H1(s.ax + s.dx * s.len, s.az + s.dz * s.len); }
+    H = (x, z) => {
+      let h = H1(x, z);
+      for (const s of TAXI) {
+        const [d, t] = taxiD(s, x, z); if (d > s.hw + 30) continue;
+        const k = t * t * (3 - 2 * t);
+        h = lerp(h, lerp(s.ya, s.yb, k), 1 - smooth(s.hw + 2, s.hw + 30, d));
       }
       return h;
     };
@@ -1115,6 +1157,17 @@ function buildWorld(seed) {
       }
     }
   };
+  { const mT = new THREE.MeshStandardMaterial({ color: 0x55585a, roughness: .95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1 });
+    const mL = new THREE.MeshBasicMaterial({ color: 0xd9b02a, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3 });
+    const ribbon = (s, hw, lift, m) => {
+      const n = Math.max(2, Math.ceil(s.len / 5)), pos = [], idx = [], px = -s.dz, pz = s.dx;
+      for (let i = 0; i <= n; i++) { const t = s.len * i / n, cx = s.ax + s.dx * t, cz = s.az + s.dz * t;
+        for (const sd of [-1, 1]) { const x = cx + px * hw * sd, z = cz + pz * hw * sd; pos.push(x, H(x, z) + lift, z); } }
+      for (let i = 0; i < n; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+      const me = new THREE.Mesh(g, m); me.receiveShadow = true; group.add(me);
+    };
+    for (const s of TAXI) { ribbon(s, s.hw, 0.1, mT); ribbon(s, 0.25, 0.14, mL); } }
   for (const team of [0, 1]) {
     const bx = BASES[team].x, bz = BASES[team].z, sx = team ? -1 : 1;   // sx: direction towards the map centre
     buildBaseBuildings(team);
@@ -4034,6 +4087,7 @@ function setupTowns(group, seed) {
           if (sp.some(([px, pz]) => hit(px, pz, 14, 14))) continue;
           if (bldOf(team).some(q => { const [qx, qz] = bExt(q); return hit(q.x, q.z, qx + (q.k === 'helipad' ? 18 : 8), qz + (q.k === 'helipad' ? 18 : 8)); })) continue;   // the base's buildings (and the air over the helipads)
           if (corridors.some(([a0, a1, c0, c1]) => hit((a0 + a1) / 2, (c0 + c1) / 2, (a1 - a0) / 2, (c1 - c0) / 2))) continue;
+          if (TAXI.some(s => s.team === team && taxiD(s, x, z)[0] < s.hw + Math.hypot(hx, hz) + m)) continue;
           if (boxesIn(x - hx - m, z - hz - m, x + hx + m, z + hz + m).some(q => hit(q.x, q.z, q.hx, q.hz))) continue;
           if (world.samSites.some(q => hit(q.x, q.z, 16, 16)) || keep.some(q => hit(q[0], q[1], q[2], q[3]))) continue;
           keep.push([x, z, hx, hz]); placed = true;
