@@ -2591,10 +2591,12 @@ const DRESS = {
     const gear = new THREE.Group(); g.add(gear); for (const p of gearParts) gear.attach(p);
     v.gear = gear;
     // twin afterburners at the two nozzles
-    const nz = -9.15, ny = -0.62;
-    // (the second flame is a child of the first, so stretching the first along its axis stretches both)
-    for (const [key, len, r, z] of [['flame', 4, 0.55, nz - 2], ['core', 2.4, 0.32, nz - 1.2]]) {
-      const m = v[key]; m.geometry = new THREE.ConeGeometry(r, len, 10, 1, true); m.position.set(-0.86, ny, z); m.visible = true;
+    // the nozzle rings (measured on the model): centres x ±0.86, y 0.25, inner radius ~0.4, exit at z -8.3
+    const nz = -8.15, ny = 0.25;
+    // (the second flame is a child of the first, so stretching the first along its axis stretches both;
+    //  the cone's base is its origin, so the flame grows out of the nozzle instead of floating behind it)
+    for (const [key, len, r] of [['flame', 4, 0.36], ['core', 2.4, 0.2]]) {
+      const m = v[key]; m.geometry = new THREE.ConeGeometry(r, len, 14, 1, true).translate(0, len / 2, 0); m.position.set(-0.86, ny, nz); m.visible = true;
       const twin = new THREE.Mesh(m.geometry, m.material); twin.position.set(1.72, 0, 0); m.add(twin);
     }
     // weapons on the model are always shown; the procedural ones stay hidden
