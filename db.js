@@ -69,8 +69,9 @@ async function init() {
   // the start balance, no loan; done once per tag
   if (process.env.ADMIN_RESET) {
     const [names, tag] = process.env.ADMIN_RESET.split('@');
-    for (const name of names.split(',').map(x => x.trim()).filter(Boolean)) {
-      const key = 'reset:' + name.toLowerCase() + ':' + (tag || '1');
+    const list = names.trim() === '*' ? (await q('SELECT username FROM users ORDER BY id')).rows.map(r => r.username) : names.split(',').map(x => x.trim()).filter(Boolean);
+    for (const name of list) {
+      const key = 'reset:' + (names.trim() === '*' ? '*:' : '') + name.toLowerCase() + ':' + (tag || '1');
       if ((await q('SELECT 1 FROM admin_done WHERE key = $1', [key])).rows.length) continue;
       const u = await userId(name);
       if (!u) { console.log('admin reset: no player', name); continue; }
@@ -78,7 +79,7 @@ async function init() {
         await c.query('DELETE FROM machines WHERE user_id = $1', [u.id]);
         await c.query('DELETE FROM buildings WHERE user_id = $1', [u.id]);
         await c.query('DELETE FROM layouts WHERE user_id = $1', [u.id]);
-        await c.query('UPDATE users SET balance = $2, loan = 0 WHERE id = $1', [u.id, E.START_BALANCE]);
+        await c.query('UPDATE users SET balance = $2, loan = 0, wins = 0, losses = 0, kills = 0 WHERE id = $1', [u.id, E.START_BALANCE]);
         await c.query('INSERT INTO ledger (user_id, amount, why) VALUES ($1, 0, $2)', [u.id, 'Аккаунт обновлён: всё удалено, начальный баланс']);
         await giveStarter(c, u.id);
         await c.query('INSERT INTO admin_done (key) VALUES ($1)', [key]);

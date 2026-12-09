@@ -1245,7 +1245,7 @@ function buildWorld(seed) {
   const trunkGeo = new THREE.CylinderGeometry(.35, .5, 3.4, 5); trunkGeo.translate(0, 1.7, 0);
   const trees = [];
   const clusters = ICEMAP ? Array.from({ length: 95 }, () => [(rand() * 2 - 1) * (MAP_X - 150), (rand() * 2 - 1) * (MAP_Z - 80)]) : Array.from({ length: 70 }, () => [(rand() * 2 - 1) * (MAP_X - 200), (rand() * 2 - 1) * 700 - 250]);
-  for (let i = 0; i < (MARSMAP ? 0 : 40000) && trees.length < 4200; i++) {     // nothing grows on Mars
+  for (let i = 0; i < (MARSMAP ? 0 : 80000) && trees.length < 8400; i++) {     // nothing grows on Mars
     const cl = clusters[i % clusters.length];
     const x = cl[0] + (rand() - .5) * 220, z = cl[1] + (rand() - .5) * 220, y = H(x, z);
     if (y < 3 || y > (ICEMAP ? 240 : 160)) continue;
