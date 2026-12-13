@@ -2124,21 +2124,26 @@ function loadingUI(k, text) {
   el.querySelector('i').style.width = Math.round(k * 100) + '%'; if (text) el.querySelector('b').textContent = text;
 }
 // draw everything once, off screen: every shader is compiled and every texture and mesh is on the GPU before the first battle
+const _wsc = new THREE.Vector4();
 function warmup() {
   const tmp = new THREE.Group(); scene.add(tmp);
-  ['tank', 'jeep', 'plane', 'ship', 'gunner', 'drone', 'soldier'].forEach((t, i) => {
-    const vis = buildVis(t, i % 2, 1); addDetail(t, vis, TEAM_COL[i % 2]); if (t !== 'tank') compact(vis.g, visRefs(vis)); realism(vis.g); dressVis(t, vis, TEAM_COL[i % 2]);
-    vis.g.position.set(camera.position.x + (i - 3) * 30, 0, camera.position.z - 200); tmp.add(vis.g);
+  [['tank'], ['jeep'], ['plane'], ['ship'], ['gunner'], ['drone'], ['soldier'], ['moto'], ['plane', 'b2'], ['plane', 'heli'], ['jeep', 'l9'], ['moto', 'harley']].forEach(([t, skin], i) => {
+    const vis = buildVis(t, i % 2, 1); vis.skin = skin || null; addDetail(t, vis, TEAM_COL[i % 2]); if (t !== 'tank') compact(vis.g, visRefs(vis)); realism(vis.g); dressVis(t, vis, TEAM_COL[i % 2]);
+    vis.g.position.set(camera.position.x + (i - 6) * 30, 0, camera.position.z - 200); tmp.add(vis.g);
   });
   ['dog', 'dino', 'goose'].forEach((k, i) => { if (!MODELS[k]) return; try { const r = buildAnimalRig(k, MODELS[k]); r.root.position.set(camera.position.x + i * 6, 0, camera.position.z - 30); tmp.add(r.root); } catch (e) { console.error(e); } });
   const changed = [];
-  scene.traverse(o => { if (!o.visible) { changed.push([o, 'visible', false]); o.visible = true; } if (o.isMesh && o.frustumCulled) { changed.push([o, 'frustumCulled', true]); o.frustumCulled = false; } });
-  const rt = new THREE.WebGLRenderTarget(64, 64);
-  const prev = renderer.getRenderTarget();
-  renderer.setRenderTarget(rt); renderer.render(scene, camera); renderer.setRenderTarget(prev);
-  rt.dispose();
+  scene.traverse(o => { if (!o.visible && !o.isLight) { changed.push([o, 'visible', false]); o.visible = true; }     // (lights stay as they are: the light count is part of every shader)
+    if ((o.isMesh || o.isSprite || o.isPoints || o.isLine) && o.frustumCulled) { changed.push([o, 'frustumCulled', true]); o.frustumCulled = false; } });
+  // drawn to the screen itself (an off-screen target would compile other shader versions: they differ by output
+  // colour space), clipped to one pixel, so nothing shows; the next frame paints over it
+  const sc = renderer.getScissorTest(); renderer.getScissor(_wsc);
+  renderer.setScissorTest(true); renderer.setScissor(0, 0, 1, 1);
+  renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera);
+  renderer.setScissor(_wsc); renderer.setScissorTest(sc);
   for (const [o, k, v] of changed) o[k] = v;
   scene.remove(tmp);
+  tmp.traverse(o => { if (o.geometry && !o.isInstancedMesh) o.geometry.dispose(); });   // the copies' buffers (materials stay: their shaders are shared)
 }
 const _mb = new THREE.Box3(), _mb2 = new THREE.Box3(), _mv = new THREE.Vector3(), _mv2 = new THREE.Vector3(), _mv3 = new THREE.Vector3();
 
@@ -2196,6 +2201,61 @@ function addLod(v, g, hiParts, lo, col, k, movers = []) {
     }
   }
   v.hiParts = hiParts; v.loParts = loParts; v.lo = false;
+}
+// far away a machine is drawn in one piece per moving part: the meshes of its low-detail model are baked into one per
+// part that moves on its own (turret, rotor, limb…), their materials' colours (texture averages included) stored per vertex
+function bakeLo(v) {
+  if (!v.loParts || v._baked) return; v._baked = true;
+  const vc = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0.15 });
+  vc.userData.real = true; vc.userData.base = new THREE.Color(1, 1, 1); v.mats = (v.mats || []).concat(vc);
+  const out = [], loose = new Map();
+  for (const p of v.loParts) {
+    if (p.isMesh) { if (p.isSkinnedMesh) { out.push(p); continue; } const par = p.parent; if (!loose.has(par)) loose.set(par, []); loose.get(par).push(p); continue; }
+    const ms = []; p.traverse(o => { if (o.isMesh && !o.isSkinnedMesh) ms.push(o); });
+    if (ms.length > 1) bakeMeshes(p, ms, vc);
+    out.push(p);
+  }
+  for (const [par, list] of loose) {
+    const shown = list[0].visible, m = list.length > 1 ? bakeMeshes(par, list, vc) : null;
+    if (m) { m.visible = shown; out.push(m); } else out.push(...list);
+  }
+  // far away a shadow is a few pixels at most: low-detail parts don't cast
+  for (const p of out) p.traverse(o => { if (o.isMesh) o.castShadow = false; });
+  v.loParts = out;
+}
+// average colour of a texture (cached per image), in linear space
+const _texAvg = new WeakMap();
+function texAvg(tex) {
+  const img = tex && tex.image; if (!img || !img.width) return null;
+  let c = _texAvg.get(img); if (c) return c;
+  try {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 8; const x = cv.getContext('2d', { willReadFrequently: true });
+    x.drawImage(img, 0, 0, 8, 8); const d = x.getImageData(0, 0, 8, 8).data; let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 30) continue; r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+    c = n ? new THREE.Color().setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace) : new THREE.Color(1, 1, 1);
+  } catch (e) { c = new THREE.Color(1, 1, 1); }
+  _texAvg.set(img, c); return c;
+}
+// merge meshes into one child of root, colours per vertex; the originals are removed. Returns the new mesh (or null).
+function bakeMeshes(root, list, mat) {
+  if (!list.length) return null;
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), geos = [], col = new THREE.Color();
+  for (const m of list) {
+    let g = floatGeo(m.geometry); if (g.index) g = g.toNonIndexed();
+    const out = new THREE.BufferGeometry(); out.setAttribute('position', g.attributes.position);
+    if (g.attributes.normal) out.setAttribute('normal', g.attributes.normal); else out.computeVertexNormals();
+    out.applyMatrix4(_m4.multiplyMatrices(inv, m.matrixWorld));
+    const mm = Array.isArray(m.material) ? m.material[0] : m.material;
+    col.copy(mm && mm.color ? mm.color : col.set(1, 1, 1)); const t = mm && texAvg(mm.map); if (t) col.multiply(t);
+    const n = out.attributes.position.count, ca = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { ca[i * 3] = col.r; ca[i * 3 + 1] = col.g; ca[i * 3 + 2] = col.b; }
+    out.setAttribute('color', new THREE.BufferAttribute(ca, 3)); geos.push(out);
+  }
+  const mg = mergeGeometries(geos); if (!mg) return null;
+  const mesh = new THREE.Mesh(mg, mat); mesh.castShadow = mesh.receiveShadow = true; root.add(mesh);
+  for (const m of list) m.parent.remove(m);
+  return mesh;
 }
 // own copies of the materials (team tint, wreck darkening), lightly tinted towards the team colour
 function ownMats(root, color, k = 0.35) {
@@ -2469,7 +2529,7 @@ function dressVis(type, vis, color) {
   if (MAP_ID === 'mars' && type === 'drone' && MODELS.sship) key = 'sdrone';
   const name = { tank: 'tank', plane: 'jet', ship: 'ship', jeep: 'jeep', icbm: 'topol', drone: 'drone', gunner: 'soldier', soldier: 'soldier', moto: 'moto', l9: 'l9', harley: 'harley', b2: 'b2', heli: 'heli', splane: 'sdrone', sdrone: 'sship' }[key];
   if (!MODELS[name]) return;
-  atOrigin(vis.g, () => { DRESS[key](vis, color); if (MAP_ID === 'mars') marsHelmets(vis); });
+  atOrigin(vis.g, () => { DRESS[key](vis, color); if (MAP_ID === 'mars') marsHelmets(vis); bakeLo(vis); });
   vis.model = true;
   vis.g._sig = NaN;                       // new parts: place them on the next frame
 }
@@ -7626,6 +7686,7 @@ function startPlaying(fromStart) {
   $('ui').classList.add('on');
   clearVehicles(); clearShots(); animKey = null;
   syncVehicles(); setupAnimals();
+  try { warmup(); } catch (e) { console.error(e); }
   myVid = null; mode = 'cmd';
   document.body.classList.add('cmdv');
   const b = BASES[myTeam()];
@@ -7837,7 +7898,12 @@ function adaptRes(dt) {
   else return;
   resHold = 20;
   renderer.setPixelRatio(RES_STEPS[resI]); renderer.setSize(innerWidth, innerHeight, false);
+  shadowEvery = resI >= 2 ? 2 : 1;          // two steps down: the shadows are redrawn every other frame
 }
+// the shadow map costs a second pass over everything near the camera; on a slow computer it is redrawn every other frame
+let shadowEvery = 1, shadowN = 0;
+renderer.shadowMap.autoUpdate = false;
+function shadowTick() { shadowN++; renderer.shadowMap.needsUpdate = shadowEvery === 1 || shadowN % shadowEvery === 0; }
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
@@ -7882,6 +7948,7 @@ function frame(now) {
   }
   particles.update(dt);
   drawHud(now, dt);
+  shadowTick();
   renderer.render(scene, camera);
 }
 requestAnimationFrame(frame);
