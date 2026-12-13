@@ -1,7 +1,7 @@
 {
-  "name": "opg",
+  "name": "war-front",
   "version": "1.0.0",
-  "description": "ОПГ — Огонь по готовности: combined-arms 3D browser war with accounts, an economy and your own base",
+  "description": "WAR FRONT — combined-arms 3D browser battle: tanks, jeeps, jets and warships. Join with a 6-digit code.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -9,7 +9,6 @@
   "license": "ISC",
   "dependencies": {
     "express": "^5.3.0",
-    "pg": "^8.23.1",
     "socket.io": "^4.8.4",
     "three": "^0.187.0"
   },

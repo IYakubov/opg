@@ -6,7 +6,6 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { initAccount } from './account.js';
 
 const socket = io({ transports: ['websocket', 'polling'] });
 const $ = id => document.getElementById(id);
@@ -145,7 +144,7 @@ $('copyBtn').onclick = () => {
   const link = location.origin + location.pathname + '?code=' + room.code;
   (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(
     () => { $('copyBtn').textContent = 'Ссылка скопирована'; setTimeout(() => $('copyBtn').textContent = 'Скопировать ссылку', 1500); },
-    () => window.gameNotify && window.gameNotify('Скопируйте ссылку: ' + link, 'info', 'Ссылка-приглашение'));
+    () => prompt('Ссылка-приглашение', link));
 };
 $('mTeam').onclick = () => socket.emit('setMode', 'team');
 $('mFfa').onclick = () => socket.emit('setMode', 'ffa');
@@ -850,43 +849,12 @@ const waterUniforms = { uTime: { value: 0 } };
 const VALLEY_COAST = x => 440 + Math.sin(x * 0.0023) * 55 + Math.sin(x * 0.007 + 1) * 15;
 let coastZ = VALLEY_COAST;
 const teamX = (team, x) => team === 0 ? x : -x;
-// ── the bases: each side's buildings ({k, x, z, r, id} in world coordinates), from the battle (room.bases) or the base
-// builder. Without them (the menu backdrop) both sides get the standard plan.
-let BLD = null;
-const ECON = window.ECON;
-function defBases() { const d = ECON.defaultLayout(); return [d.map(b => ({ ...b })), d.map(b => ({ ...b, x: -b.x, r: (4 - b.r) & 3 }))]; }
-const bldOf = (team, k) => ((BLD || (BLD = defBases()))[team] || []).filter(b => !k || b.k === k);
-const bExt = b => ECON.ext(b.k, b.r);
-const inBld = (b, x, z, m = 0) => { const [hx, hz] = bExt(b); return Math.abs(x - b.x) < hx + m && Math.abs(z - b.z) < hz + m; };
-// taxiways from each aircraft stand / B-2 hangar to the nearest runway: {ax, az, dx, dz, len, hw, team}
-let TAXI = [];
-function taxiways() {
-  const out = [];
-  for (const team of [0, 1]) {
-    const rws = bldOf(team, 'runway');
-    for (const b of bldOf(team)) {
-      if (b.k !== 'stand' && b.k !== 'b2hangar' || !rws.length) continue;
-      let best = null;
-      for (const rw of rws) {
-        const [rx, rz] = bExt(rw), px = Math.max(rw.x - rx + 6, Math.min(rw.x + rx - 6, b.x)), pz = Math.max(rw.z - rz + 6, Math.min(rw.z + rz - 6, b.z));
-        const d = Math.hypot(px - b.x, pz - b.z); if (!best || d < best.d) best = { d, px, pz, rw };
-      }
-      if (!best || best.d < 1 || best.d > 450) continue;
-      const [hx, hz] = bExt(b);
-      out.push({ team, b, rw: best.rw, ax: b.x, az: b.z, dx: (best.px - b.x) / best.d, dz: (best.pz - b.z) / best.d, len: best.d, hw: Math.max(9, Math.min(hx, hz) * (b.k === 'b2hangar' ? 0.9 : 0.6)) });
-    }
-  }
-  return out;
-}
-// distance from a point to a taxiway's centre line, and how far along it (0..1)
-const taxiD = (s, x, z) => { const t = Math.max(0, Math.min(s.len, (x - s.ax) * s.dx + (z - s.az) * s.dz)); return [Math.hypot(x - s.ax - s.dx * t, z - s.az - s.dz * t), t / s.len]; };
-const anyBld = (x, z, m = 0) => [0, 1].some(t => bldOf(t).some(b => inBld(b, x, z, m))) || TAXI.some(s => taxiD(s, x, z)[0] < s.hw + m);
 const VALLEY_ROAD = x => 60 + Math.sin(x * 0.004) * 80;
 let roadZ = VALLEY_ROAD;
 // fixed town sites (the terrain is flattened under them; the same every match)
 const TOWN_PADS = TOWN_PADS_INIT();
 const inPad = (x, z, m = 0) => TOWN_PADS.some(p => Math.abs(x - p.x) < p.hx + m && Math.abs(z - p.z) < p.hz + m);
-const onBasePad = (x, z) => BASES.some(b => Math.hypot(x - b.x, z - b.z) < BASE_R + 15) || anyBld(x, z, 22);
+const onBasePad = (x, z) => BASES.some(b => Math.hypot(x - b.x, z - b.z) < BASE_R + 15) || nearHelipad(x, z, 22) || (Math.abs(x) > RWY.x0 - 50 && Math.abs(z - rwyZ(sideTeam(x))) < RWY.w + 25);
 
 function buildWorld(seed) {
   if (world) { scene.remove(world.group); world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
@@ -931,43 +899,6 @@ function buildWorld(seed) {
     };
   }
 
-  // building sites: each levelled at the average height of its footprint (never below the shore), blending out over 40 m
-  { const H0 = H, pads = [];
-    for (const t of [0, 1]) for (const b of [...bldOf(t, 'runway'), ...bldOf(t).filter(q => q.k !== 'runway')]) {
-      if (b.k === 'mg') { b.y = H0(b.x, b.z); continue; }
-      const [hx, hz] = bExt(b); let s = 0, n = 0;
-      for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) { s += H0(b.x + i / 4 * hx, b.z + k / 4 * hz); n++; }
-      b.y = Math.max(2.5, s / n);
-      // aircraft stands and B-2 hangars sit at their runway's height, so the taxiway between them is level
-      if (b.k === 'stand' || b.k === 'b2hangar') {
-        let best = null; for (const rw of bldOf(t, 'runway')) { const d = Math.hypot(rw.x - b.x, rw.z - b.z); if (!best || d < best.d) best = { d, rw }; }
-        if (best && best.d < 700) b.y = best.rw.y;
-      }
-      pads.push({ x: b.x, z: b.z, hx: hx + 4, hz: hz + 4, y: b.y });
-    }
-    if (pads.length) H = (x, z) => {
-      let h = H0(x, z);
-      for (const p of pads) {
-        const d = Math.hypot(Math.max(0, Math.abs(x - p.x) - p.hx), Math.max(0, Math.abs(z - p.z) - p.hz));
-        if (d < 40) h = lerp(h, p.y, 1 - smooth(0, 40, d));
-      }
-      return h;
-    };
-  }
-  // taxiways: level and smooth from the stand's height to the runway's, blending out over 30 m
-  TAXI = taxiways();
-  if (TAXI.length) { const H1 = H;
-    for (const s of TAXI) { s.ya = s.b.y ?? H1(s.ax, s.az); s.yb = s.rw.y ?? H1(s.ax + s.dx * s.len, s.az + s.dz * s.len); }
-    H = (x, z) => {
-      let h = H1(x, z);
-      for (const s of TAXI) {
-        const [d, t] = taxiD(s, x, z); if (d > s.hw + 30) continue;
-        const k = t * t * (3 - 2 * t);
-        h = lerp(h, lerp(s.ya, s.yb, k), 1 - smooth(s.hw + 2, s.hw + 30, d));
-      }
-      return h;
-    };
-  }
   const group = new THREE.Group();
   const boxes = [];             // axis-aligned solid blocks {x,z,hx,hz,y0,y1}
   const dummy = new THREE.Object3D();
@@ -1099,78 +1030,34 @@ function buildWorld(seed) {
   })();
   const flagTex = team => { const cv = document.createElement('canvas'); cv.width = 64; cv.height = 40; const g = cv.getContext('2d'); g.fillStyle = TEAM_CSS[team]; g.fillRect(0, 0, 64, 40); g.fillStyle = '#f3f1e8'; g.font = 'bold 26px sans-serif'; g.textAlign = 'center'; g.fillText(team ? 'Б' : 'А', 32, 30); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; };
   const samSites = [], hangarsW = [], decks = [];
-  // one base's buildings, as placed (rotation in quarter turns; the long side of a runway runs along x at r = 0)
-  const buildBaseBuildings = team => {
-    const mA = new THREE.MeshStandardMaterial({ color: 0x5f6264, roughness: .95, polygonOffset: true, polygonOffsetFactor: -2 });
-    const mY = new THREE.MeshBasicMaterial({ color: 0xd9b02a, polygonOffset: true, polygonOffsetFactor: -3 });
-    let hIdx = 0;
-    for (const b of bldOf(team)) {
-      const y = b.y ?? H(b.x, b.z), rot = b.r * Math.PI / 2, [ex, ez] = bExt(b);
-      const g = new THREE.Group(); g.position.set(b.x, y, b.z); g.rotation.y = rot; group.add(g);
-      const flat = (w, d, m, yy) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), m); p.rotation.x = -Math.PI / 2; p.position.y = yy; p.receiveShadow = true; return p; };
-      if (b.k === 'runway') {
-        const c = ECON.CATALOG.runway, L = c.hx * 2, W = (c.hz - 2) * 2;
-        const rw = new THREE.Mesh(new THREE.PlaneGeometry(W, L), new THREE.MeshStandardMaterial({ map: rwTex, roughness: .95, polygonOffset: true, polygonOffsetFactor: -2 }));
-        rw.rotation.set(-Math.PI / 2, 0, Math.PI / 2); rw.position.y = 0.05; rw.receiveShadow = true; g.add(rw);
-        for (let a = -L / 2 + 10; a <= L / 2 - 10; a += 22) for (const dz of [-W / 2 - 1.5, W / 2 + 1.5]) {
-          const p = new THREE.Vector3(a, 0, dz).applyAxisAngle(new THREE.Vector3(0, 1, 0), rot); PR.rl.push([b.x + p.x, y + 0.3, b.z + p.z, 0, 1]);
-        }
-      } else if (b.k === 'stand') {
-        g.add(flat(28, 32, mA, 0.04)); const cl = flat(0.35, 26, mY, 0.06); g.add(cl);
-        const bar = flat(24, 1.2, mY, 0.06); bar.position.z = 12; g.add(bar);
-      } else if (b.k === 'b2hangar') {
-        // an arched shelter, open at both ends; the B-2 sits inside nose to +z
-        g.add(flat(ex * 2 - 4, ez * 2, mA, 0.04));
-        const R = 21, Lh = ez * 2 - 4;
-        const arch = new THREE.Mesh(new THREE.CylinderGeometry(R, R, Lh, 18, 1, true, -Math.PI / 2, Math.PI), M(0x80878a, { metalness: .4, roughness: .55, side: THREE.DoubleSide }));
-        arch.rotation.set(-Math.PI / 2, 0, 0); arch.castShadow = true; arch.receiveShadow = true; g.add(arch);
-        const sw = (b.r & 1) ? [Lh / 2, 1.5] : [1.5, Lh / 2];
-        for (const sx of [-1, 1]) { const p = new THREE.Vector3(sx * R, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), rot); boxes.push({ x: b.x + p.x, z: b.z + p.z, hx: sw[0], hz: sw[1], y0: -5, y1: y + 14 }); }
-      } else if (b.k === 'repair') {
-        // drive-through repair hangar (open at both ends along its length), one machine at a time
-        const L = 36, R = 15;
-        const pad = new THREE.Mesh(new THREE.BoxGeometry(L + 8, 0.3, R * 2 + 4), mConc); pad.position.y = 0.05; pad.receiveShadow = true; g.add(pad);
-        for (let i = -3; i <= 3; i++) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.04, 6), M(0xd9b02a)); st.position.set(i * 4.6, 0.22, 0); g.add(st); }
-        const roofM = M(0x7c8487, { metalness: .45, roughness: .5, side: THREE.DoubleSide });
-        const roof = new THREE.Mesh(new THREE.CylinderGeometry(R, R, L, 20, 1, true, -Math.PI / 2, Math.PI), roofM); roof.rotation.set(-Math.PI / 2, Math.PI / 2, 0, 'YXZ'); roof.position.y = 2.5; roof.castShadow = true; roof.receiveShadow = true; g.add(roof);
-        for (const sz of [-1, 1]) {
-          const wall = new THREE.Mesh(new THREE.BoxGeometry(L, 2.5, 0.8), mConc); wall.position.set(0, 1.25, sz * R); wall.castShadow = true; g.add(wall);
-          const stripe = new THREE.Mesh(new THREE.BoxGeometry(L + 0.2, 0.9, 0.1), M(TEAM_COL[team])); stripe.position.set(0, 1.9, sz * (R + 0.45)); g.add(stripe);
-        }
-        const tools = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.6, 3.6), M(0xb02a20)); tools.position.set(0, 0.95, R - 1.6); tools.castShadow = true; g.add(tools);
-        const odd = b.r & 1, hx = odd ? R : L / 2, hz = odd ? L / 2 : R;
-        const walls = odd ? [{ x: b.x - R, z: b.z, hx: 0.6, hz: L / 2 }, { x: b.x + R, z: b.z, hx: 0.6, hz: L / 2 }] : [{ x: b.x, z: b.z - R, hx: L / 2, hz: 0.6 }, { x: b.x, z: b.z + R, hx: L / 2, hz: 0.6 }];
-        for (const w of walls) boxes.push({ ...w, y0: -5, y1: y + 3, hangar: team, idx: hIdx });
-        boxes.push({ x: b.x, z: b.z, hx, hz, y0: y + R + 1.8, y1: y + R + 3, hangar: team, idx: hIdx });
-        hangarsW.push({ team, idx: hIdx, x: b.x, z: b.z, hx, hz, y, g, roof, roofM, hp: 120, max: 120, busy: null, prog: 0 });
-        hIdx++;
-      } else if (b.k === 'sam') {
-        const pad = new THREE.Mesh(new THREE.CylinderGeometry(11, 13, 1.6, 10), mConc); pad.receiveShadow = true; g.add(pad);
-        const base = new THREE.Mesh(new THREE.BoxGeometry(5, 2, 7.5), M(0x5d6640)); base.position.set(0, 1.8, 0); base.castShadow = true; g.add(base);
-        const turn = new THREE.Group(); turn.position.set(0, 3, 0); g.add(turn);
-        const rack = new THREE.Group(); rack.rotation.x = -0.7; turn.add(rack);
-        for (let k = 0; k < 4; k++) { const tb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 7), M(0x5d6640)); tb.position.set(k % 2 ? 0.65 : -0.65, (k < 2 ? 0.65 : -0.65) + 1, 1.2); tb.castShadow = true; rack.add(tb); }
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 7, 6), mDark); mast.position.set(6, 3.5, 0); g.add(mast);
-        const rad = new THREE.Mesh(new THREE.BoxGeometry(5.5, 2, 0.35), M(0x5d6640)); rad.position.set(6, 7.4, 0); g.add(rad);
-        samSites.push({ team, x: b.x, z: b.z, y, g, turn, rad, top: new THREE.Vector3(b.x, y + 5, b.z), lockT: 0, cd: 0, spin: rand() * TAU });
-        boxes.push({ x: b.x, z: b.z, hx: 4, hz: 4, y0: -5, y1: y + 5 });
-      }
-    }
-  };
-  { const mT = new THREE.MeshStandardMaterial({ color: 0x55585a, roughness: .95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1 });
-    const mL = new THREE.MeshBasicMaterial({ color: 0xd9b02a, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3 });
-    const ribbon = (s, hw, lift, m) => {
-      const n = Math.max(2, Math.ceil(s.len / 5)), pos = [], idx = [], px = -s.dz, pz = s.dx;
-      for (let i = 0; i <= n; i++) { const t = s.len * i / n, cx = s.ax + s.dx * t, cz = s.az + s.dz * t;
-        for (const sd of [-1, 1]) { const x = cx + px * hw * sd, z = cz + pz * hw * sd; pos.push(x, H(x, z) + lift, z); } }
-      for (let i = 0; i < n; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-      const me = new THREE.Mesh(g, m); me.receiveShadow = true; group.add(me);
-    };
-    for (const s of TAXI) { ribbon(s, s.hw, 0.1, mT); ribbon(s, 0.25, 0.14, mL); } }
   for (const team of [0, 1]) {
     const bx = BASES[team].x, bz = BASES[team].z, sx = team ? -1 : 1;   // sx: direction towards the map centre
-    buildBaseBuildings(team);
+    // runway
+    const rl = RWY.x1 - RWY.x0 + 40;
+    const rw = new THREE.Mesh(new THREE.PlaneGeometry(RWY.w * 2, rl), new THREE.MeshStandardMaterial({ map: rwTex, roughness: .95, polygonOffset: true, polygonOffsetFactor: -2 }));
+    rw.rotation.set(-Math.PI / 2, 0, Math.PI / 2); rw.position.set(teamX(team, -(RWY.x0 + RWY.x1) / 2), BASE_Y + 0.05, rwyZ(team)); rw.receiveShadow = true; group.add(rw);
+    // E-shaped apron: the spine and three arms up to the runway, each with a yellow centre line and a stop bar
+    { const mA = new THREE.MeshStandardMaterial({ color: 0x5f6264, roughness: .95, polygonOffset: true, polygonOffsetFactor: -2 });
+      const mY = new THREE.MeshBasicMaterial({ color: 0xd9b02a, polygonOffset: true, polygonOffsetFactor: -3 });
+      const slab = (xc, u0, u1, w, m, y) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, u1 - u0), m); p.rotation.x = -Math.PI / 2; p.position.set(teamX(team, -xc), BASE_Y + y, afZ(team, RWY.z + (u0 + u1) / 2)); p.receiveShadow = true; group.add(p); };
+      const xs = APRON.arms.map(a => a[0]), xa = Math.min(...xs) - 11, xb = Math.max(...xs) + 11;
+      // spine (a plane along x: width = length along x)
+      { const p = new THREE.Mesh(new THREE.PlaneGeometry(xb - xa, APRON.spine[1] - APRON.spine[0]), mA); p.rotation.x = -Math.PI / 2; p.position.set(teamX(team, -(xa + xb) / 2), BASE_Y + 0.045, afZ(team, RWY.z + (APRON.spine[0] + APRON.spine[1]) / 2)); p.receiveShadow = true; group.add(p); }
+      for (const [xc, w] of APRON.arms) {
+        slab(xc, APRON.spine[0], -RWY.w, w, mA, 0.04);
+        slab(xc, APRON.spine[0] + 6, -RWY.w, 0.35, mY, 0.06);                  // centre line
+        slab(xc, -82, -80.8, w - 4, mY, 0.06);                                  // stop bar at the nose of the parked aircraft
+      }
+    }
+    // taxiway to the base
+    const tw = new THREE.Mesh(new THREE.PlaneGeometry(18, 200), new THREE.MeshStandardMaterial({ color: 0x55585a, roughness: .95, polygonOffset: true, polygonOffsetFactor: -2 }));
+    tw.rotation.x = -Math.PI / 2; tw.position.set(bx - sx * 60, BASE_Y + 0.04, afZ(team, -130)); tw.receiveShadow = true; group.add(tw);
+    // hangars (open towards the runway)
+    for (const hx of [-1330, -1210]) {
+      const x = teamX(team, hx), z = afZ(team, -330);
+      const hg = mk(new THREE.CylinderGeometry(20, 20, 40, 14, 1, true, 0, Math.PI), M(0x80878a, { metalness: .4, roughness: .55, side: THREE.DoubleSide }), x, BASE_Y, z); hg.rotation.set(0, 0, Math.PI / 2);
+      addBox(x, z - 19, 20, 1.5, BASE_Y + 14); addBox(x, z + 19, 20, 1.5, BASE_Y + 14);
+    }
     // control tower
     const tx = teamX(team, -1270), tz = afZ(team, -180);
     block(tx, tz, 8, 18, 8, mConc, BASE_Y);
@@ -1182,6 +1069,29 @@ function buildWorld(seed) {
     mk(new THREE.BoxGeometry(36, 1, 24), mRoof, bx - sx * 70, BASE_Y + 9.5, bz - 40);
     mk(new THREE.CylinderGeometry(0.25, 0.25, 22, 6), mMetal, bx - sx * 40, BASE_Y + 11, bz - 60);
     const flag = mk(new THREE.PlaneGeometry(7, 4.4), new THREE.MeshStandardMaterial({ map: flagTex(team), side: THREE.DoubleSide, roughness: .9 }), bx - sx * 40 + 3.6, BASE_Y + 19.5, bz - 60);
+    // repair hangar: drive-through (open at both ends along x), one machine repaired at a time
+    { const hx = teamX(team, HANGAR.x), hz = HANGAR.z, L = HANGAR.hx * 2, R = HANGAR.hz;
+      const hg = new THREE.Group(); hg.position.set(hx, BASE_Y, hz); group.add(hg);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(L + 8, 0.3, R * 2 + 4), mConc); pad.position.y = 0.05; pad.receiveShadow = true; hg.add(pad);
+      for (let i = -3; i <= 3; i++) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.04, 6), M(0xd9b02a)); st.position.set(i * 4.6, 0.22, 0); hg.add(st); }
+      const roofM = M(0x7c8487, { metalness: .45, roughness: .5, side: THREE.DoubleSide });
+      const roof = new THREE.Mesh(new THREE.CylinderGeometry(R, R, L, 20, 1, true, -Math.PI / 2, Math.PI), roofM); roof.rotation.z = Math.PI / 2; roof.position.y = 2.5; roof.castShadow = true; roof.receiveShadow = true; hg.add(roof);
+      for (const sz of [-1, 1]) {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(L, 2.5, 0.8), mConc); wall.position.set(0, 1.25, sz * R); wall.castShadow = true; hg.add(wall);
+        for (let i = -2; i <= 2; i++) { const rib = new THREE.Mesh(new THREE.TorusGeometry(R, 0.25, 4, 16, Math.PI), mDark); rib.rotation.y = Math.PI / 2; rib.position.set(i * L / 4, 2.5, 0); hg.add(rib); }
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(L + 0.2, 0.9, 0.1), M(TEAM_COL[team])); stripe.position.set(0, 1.9, sz * (R + 0.45)); hg.add(stripe);
+      }
+      const signTex = (() => { const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64; const g2 = cv.getContext('2d'); g2.fillStyle = '#1d2020'; g2.fillRect(0, 0, 256, 64); g2.fillStyle = '#e8c547'; g2.font = '800 38px Arial'; g2.textAlign = 'center'; g2.fillText('РЕМОНТ', 128, 46); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+      for (const sx of [-1, 1]) {
+        const sign = new THREE.Mesh(new THREE.PlaneGeometry(9, 2.25), new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide })); sign.position.set(sx * (HANGAR.hx + 0.2), R + 1.2, 0); sign.rotation.y = sx * Math.PI / 2; hg.add(sign);
+        for (const sz of [-1, 1]) { const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshBasicMaterial({ color: 0xffd36a })); lamp.position.set(sx * HANGAR.hx, 3.4, sz * (R - 1.2)); hg.add(lamp); }
+      }
+      const tools = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.6, 3.6), M(0xb02a20)); tools.position.set(0, 0.95, R - 1.6); tools.castShadow = true; hg.add(tools);   // tool chest
+      const boxesH = [{ x: hx, z: hz - R, hx: HANGAR.hx, hz: 0.6, y0: -5, y1: BASE_Y + 3, hangar: team }, { x: hx, z: hz + R, hx: HANGAR.hx, hz: 0.6, y0: -5, y1: BASE_Y + 3, hangar: team },
+                      { x: hx, z: hz, hx: HANGAR.hx, hz: R, y0: BASE_Y + R + 1.8, y1: BASE_Y + R + 3, hangar: team }];
+      for (const b of boxesH) boxes.push(b);
+      hangarsW.push({ team, x: hx, z: hz, hx: HANGAR.hx, hz: R, g: hg, roof, roofM, hp: 120, max: 120, busy: null, prog: 0 });
+    }
     // barracks, fuel tanks, sandbag walls
     for (let i = 0; i < 3; i++) { block(bx - sx * 150, bz + 80 + i * 38, 14, 6, 30, mWall, BASE_Y); mk(new THREE.BoxGeometry(16, 1, 32), mRoof, bx - sx * 150, BASE_Y + 6.4, bz + 80 + i * 38); }
     for (let i = 0; i < 3; i++) { const fx = bx - sx * (40 + i * 18), fz = bz + 210; mk(new THREE.CylinderGeometry(7, 7, 10, 16), mWhite, fx, BASE_Y + 5, fz); addBox(fx, fz, 6, 6, BASE_Y + 10); }
@@ -1189,7 +1099,7 @@ function buildWorld(seed) {
     for (const [ox, oz, w, d] of [[150, -140, 4, 50], [150, 235, 4, 50], [20, 290, 60, 4]]) {
       // where the airfield is turned to the other side of the base, a wall would land on the runway: leave it out
       const wx = bx + sx * ox, wz = bz + oz;
-      if (bldOf(team).some(b => { const [hx, hz] = bExt(b); return Math.abs(wx - b.x) < hx + w / 2 + 6 && Math.abs(wz - b.z) < hz + d / 2 + 6; })) continue;
+      if (Math.abs(wz - rwyZ(team)) < RWY.w + 25 + d / 2 && Math.abs(wx) + w / 2 > RWY.x0 - 40) continue;
       block(wx, wz, w, 2.4, d, M(0xa08f6a), BASE_Y);
     }
     // garage sheds for tanks / jeeps
@@ -1224,9 +1134,13 @@ function buildWorld(seed) {
     for (let i = 0; i < 5; i++) { mk(tentGeo, M(0x6f7350), bx - sx * (112 + i * 9), BASE_Y, bz - 120); addBox(bx - sx * (112 + i * 9), bz - 120, 3, 3.5, BASE_Y + 2.4); }
     for (let z0 = -30; z0 >= -190; z0 -= 40) { const z = afZ(team, z0); PR.lamp.push([bx - sx * 60 + 11, BASE_Y + 3.5, z, 0, 1]); PR.bulb.push([bx - sx * 60 + 11, BASE_Y + 7.1, z, 0, 1]); }
     for (const [ox, oz] of [[60, 0], [60, 120], [-30, 60], [-110, 30]]) { PR.lamp.push([bx + sx * ox, BASE_Y + 3.5, bz + oz, 0, 1]); PR.bulb.push([bx + sx * ox, BASE_Y + 7.1, bz + oz, 0, 1]); }
+    for (let x = RWY.x0 - 15; x <= RWY.x1 + 15; x += 22) for (const dz of [-RWY.w - 1.5, RWY.w + 1.5]) PR.rl.push([teamX(team, -x), BASE_Y + 0.3, rwyZ(team) + dz, 0, 1]);
     mk(new THREE.CylinderGeometry(0.22, 0.4, 34, 6), mMetal, bx - sx * 100, BASE_Y + 17, bz - 78);        // radio mast
     for (let k = 1; k <= 3; k++) mk(new THREE.BoxGeometry(2.4, 0.12, 0.12), mMetal, bx - sx * 100, BASE_Y + 8 + k * 7, bz - 78);
     mk(new THREE.SphereGeometry(0.4, 6, 4), new THREE.MeshBasicMaterial({ color: 0xff3020 }), bx - sx * 100, BASE_Y + 34.3, bz - 78);
+    // windsock, fuel truck by the runway
+    mk(new THREE.CylinderGeometry(0.08, 0.08, 6, 5), mMetal, teamX(team, -1050), BASE_Y + 3, afZ(team, RWY.z + 45));
+    const sock = mk(new THREE.ConeGeometry(0.5, 2.4, 8), new THREE.MeshStandardMaterial({ color: 0xe8642a, roughness: .9 }), teamX(team, -1050) + 1.2, BASE_Y + 5.8, afZ(team, RWY.z + 45)); sock.rotation.z = -Math.PI / 2;
     { const fx = teamX(team, -1290), fz = afZ(team, -205);
       mk(new THREE.BoxGeometry(2.4, 1.0, 7), mDark, fx, BASE_Y + 0.9, fz); mk(new THREE.BoxGeometry(2.3, 1.8, 2), M(0x5d6640), fx, BASE_Y + 2.1, fz + 2.4);
       const tk = mk(new THREE.CylinderGeometry(1.1, 1.1, 4.4, 10), mWhite, fx, BASE_Y + 2.4, fz - 1.1); tk.rotation.x = Math.PI / 2; addBox(fx, fz, 1.5, 3.8, BASE_Y + 3.4); }
@@ -1237,6 +1151,25 @@ function buildWorld(seed) {
       mk(new THREE.SphereGeometry(0.7, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff6c8 }), lx, ly + 23.1, lz); addBox(lx, lz, 2.6, 2.6, ly + 24); }
     winBox(PORT[team].x - sx * 40, coastZ(PORT[team].x) - 30, 26, 18, H(PORT[team].x - sx * 40, coastZ(PORT[team].x) - 30) + 5);
     for (let i = 0; i < 8; i++) PR.crate.push([PORT[team].x - 3 + (i % 2) * 2.2, 2.4 + (i > 5 ? 1.7 : 0), coastZ(PORT[team].x) + 20 + (i >> 1) * 2.4, 0, 1]);
+    // ПВО sites
+    const samSpots = ICEMAP ? ICE.sams.map(([x0, z0]) => {      // the highest point near each target
+      let bx = teamX(team, x0), bz = z0, by = -1e9;
+      for (let dx = -150; dx <= 150; dx += 10) for (let dz = -150; dz <= 150; dz += 10) { const xx = teamX(team, x0) + dx, zz = z0 + dz, yy = H(xx, zz); if (yy > by) { by = yy; bx = xx; bz = zz; } }
+      return [bx, bz];
+    }) : SAMS.map(([x0, z0]) => [teamX(team, x0), z0]);
+    for (const [x, z] of samSpots) {
+      const y = H(x, z);
+      const g = new THREE.Group(); g.position.set(x, y, z); group.add(g);
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(11, 13, 1.6, 10), mConc); pad.receiveShadow = true; g.add(pad);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(5, 2, 7.5), M(0x5d6640)); base.position.set(0, 1.8, 0); base.castShadow = true; g.add(base);
+      const turn = new THREE.Group(); turn.position.set(0, 3, 0); g.add(turn);
+      const rack = new THREE.Group(); rack.rotation.x = -0.7; turn.add(rack);
+      for (let k = 0; k < 4; k++) { const tb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 7), M(0x5d6640)); tb.position.set(k % 2 ? 0.65 : -0.65, (k < 2 ? 0.65 : -0.65) + 1, 1.2); tb.castShadow = true; rack.add(tb); }
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 7, 6), mDark); mast.position.set(6, 3.5, 0); g.add(mast);
+      const rad = new THREE.Mesh(new THREE.BoxGeometry(5.5, 2, 0.35), M(0x5d6640)); rad.position.set(6, 7.4, 0); g.add(rad);
+      samSites.push({ team, x, z, y, g, turn, rad, top: new THREE.Vector3(x, y + 5, z), lockT: 0, cd: 0, spin: rand() * TAU });
+      addBox(x, z, 4, 4, y + 5);
+    }
     world_flags.push(flag); world_radars.push(radar);
   }
 
@@ -3731,7 +3664,8 @@ const HELI = {
 };
 const isHeli = v => !!v && v.skin === 'heli';
 // pads: two per base, out on the far side from the runway (team 1 mirrored in x)
-const nearHelipad = (x, z, m) => [0, 1].some(t => bldOf(t, 'helipad').some(b => Math.hypot(x - b.x, z - b.z) < 11 + m));
+const HELIPADS = [[-1430, 250], [-1430, 205]];
+const nearHelipad = (x, z, m) => HELIPADS.some(([px, pz]) => Math.hypot(Math.abs(x) - Math.abs(px), z - pz) < 11 + m);
 // model points (model units, nose +x, left +z, up +y) → the vehicle's frame (nose +z, left +x, wheels at y = -1.9)
 const heliPt = (mx, my, mz) => new THREE.Vector3(-mz * HELI.S, (my + 0.3416) * HELI.S - 1.9, mx * HELI.S);
 DRESS.heli = function (v, col) {
@@ -3778,10 +3712,10 @@ function buildHelipads(team) {
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, transparent: true, polygonOffset: true, polygonOffsetFactor: -2 });
   const out = [];
-  for (const b of bldOf(team, 'helipad')) {
-    const m = new THREE.Mesh(new THREE.CircleGeometry(11, 40), mat);
-    m.rotation.x = -Math.PI / 2; m.rotation.z = b.r * Math.PI / 2;
-    m.position.set(b.x, Math.max(H(b.x, b.z), 0) + 0.06, b.z); m.receiveShadow = true; out.push(m);
+  for (const [x, z] of HELIPADS) {
+    const px = team ? -x : x, m = new THREE.Mesh(new THREE.CircleGeometry(11, 40), mat);
+    m.rotation.x = -Math.PI / 2; m.rotation.z = team ? -Math.PI / 2 : Math.PI / 2;
+    m.position.set(px, Math.max(H(px, z), 0) + 0.06, z); m.receiveShadow = true; out.push(m);
   }
   return out;
 }
@@ -4176,10 +4110,10 @@ function setupTowns(group, seed) {
       for (const k of ['NE', 'NW', 'SE', 'SW']) addBoxes(xformBoxes(pieceBoxes(k, 4.5, ucx, ucz), p.x, p.y, p.z, ry));
       st.pieces.push(pc);
     }
-    // blocks of the abandoned town at random free spots in each base (different every match; not while building a base)
+    // blocks of the abandoned town at random free spots in each base (different every match)
     const rnd = mulberry32((seed || 1) * 31 + 7), S = 3.4;
     const qb = {}; for (const k of ['NE', 'NW', 'SE', 'SW']) { const b = new THREE.Box3().setFromObject(TOWN_T.abandoned[k]); qb[k] = b; }
-    for (const team of (builder ? [] : [0, 1])) {
+    for (const team of [0, 1]) {
       const B = BASES[team], keep = [];
       const sp = SPAWN_PTS.map(([x, z]) => [teamX(team, x), z]);
       const corridors = [
@@ -4189,7 +4123,6 @@ function setupTowns(group, seed) {
         [-1190, -880, -45, 240],                      // tanks / jeeps / drones drive out this way
         [-1245, -1150, 190, 470],                     // road down to the port
         [-1300, -1150, -115, -30],                    // way into the repair hangar
-        [-1305, -1230, 125, 330],                     // parking rows for extra machines
       ].map(([a, b2, c, d]) => team ? [-b2, -a, c, d] : [a, b2, c, d]);
       const order = ['NE', 'NW', 'SE', 'SW'].sort(() => rnd() - 0.5).concat(['NE', 'NW', 'SE', 'SW'].sort(() => rnd() - 0.5));   // up to two of each block
       for (const k of order) {
@@ -4205,9 +4138,8 @@ function setupTowns(group, seed) {
           if (Math.abs(x) > MAP_X - 150 || z > coastZ(x) - 80) continue;
           const hit = (bx, bz, bhx, bhz) => Math.abs(x - bx) < hx + bhx + m && Math.abs(z - bz) < hz + bhz + m;
           if (sp.some(([px, pz]) => hit(px, pz, 14, 14))) continue;
-          if (bldOf(team).some(q => { const [qx, qz] = bExt(q); return hit(q.x, q.z, qx + (q.k === 'helipad' ? 18 : 8), qz + (q.k === 'helipad' ? 18 : 8)); })) continue;   // the base's buildings (and the air over the helipads)
+          if (HELIPADS.some(([px, pz]) => hit(teamX(team, px), pz, 30, 30))) continue;      // the helipads and the air over them
           if (corridors.some(([a0, a1, c0, c1]) => hit((a0 + a1) / 2, (c0 + c1) / 2, (a1 - a0) / 2, (c1 - c0) / 2))) continue;
-          if (TAXI.some(s => s.team === team && taxiD(s, x, z)[0] < s.hw + Math.hypot(hx, hz) + m)) continue;
           if (boxesIn(x - hx - m, z - hz - m, x + hx + m, z + hz + m).some(q => hit(q.x, q.z, q.hx, q.hz))) continue;
           if (world.samSites.some(q => hit(q.x, q.z, 16, 16)) || keep.some(q => hit(q[0], q[1], q[2], q[3]))) continue;
           keep.push([x, z, hx, hz]); placed = true;
@@ -4709,7 +4641,7 @@ function impact(s, pt, kind, v) {
   if (world && world.hangars && HANGAR_DMG(s.k)) for (const hg of world.hangars) {
     if (hg.team === myTeam || hg.hp <= 0) continue;
     const near = Math.max(Math.abs(pt.x - hg.x) - hg.hx, Math.abs(pt.z - hg.z) - hg.hz, 0) < (sp.splash || 1.5) && pt.y < BASE_Y + 16;
-    if (near) socket.emit('hhit', { team: hg.team, idx: hg.idx, dmg: HANGAR_DMG(s.k) });
+    if (near) socket.emit('hhit', { team: hg.team, dmg: HANGAR_DMG(s.k) });
   }
   if (kind === 'veh' && v && v.vid !== s.ownerVid) hitVehicle(v, s.k, pt, s.k === 'sg' ? sgFalloff(s.o0.distanceTo(pt)) : 1);
   if (kind === 'animal' && v) hitAnimal(v, s.k, pt, s.k === 'sg' ? sgFalloff(s.o0.distanceTo(pt)) : 1);
@@ -5786,7 +5718,7 @@ function updateMe(dt, now) {
   if (!warnText && aimHit && aimHit.kind === 'box' && aimHit.b && aimHit.b.hangar != null && aimHit.b.hangar !== v.team) { const eh = world.hangars.find(h => h.team === aimHit.b.hangar); if (eh && eh.hp > 0) warnText = 'ВРАЖЕСКИЙ АНГАР · ' + Math.round(eh.hp / eh.max * 100) + '%'; }
   // in my repair hangar?
   if ((v.type === 'tank' || v.type === 'jeep' || v.type === 'plane' || v.type === 'moto') && world.hangars && !warnText) {
-    const hg = world.hangars.find(h => h.team === v.team && Math.abs(v.pos.x - h.x) < h.hx - 1 && Math.abs(v.pos.z - h.z) < h.hz - 1);
+    const hg = world.hangars.find(h => h.team === v.team);
     if (hg && Math.abs(v.pos.x - hg.x) < hg.hx - 1 && Math.abs(v.pos.z - hg.z) < hg.hz - 1) {
       if (hg.hp <= 0) warnText = 'АНГАР УНИЧТОЖЕН — РЕМОНТА НЕТ';
       else if (v.repairBlock > performance.now() && v.hp < v.max) warnText = 'ПОД ОБСТРЕЛОМ — РЕМОНТ ЧЕРЕЗ ' + Math.ceil((v.repairBlock - performance.now()) / 1000) + ' с';
@@ -6140,8 +6072,8 @@ function botDrive(v, dt) {
   ai.scanT -= dt;
   if (ai.scanT <= 0) {
     ai.scanT = 0.5;
-    const hg = world.hangars && world.hangars.filter(h => h.team === v.team && h.hp > 0).sort((p, q) => Math.hypot(p.x - v.pos.x, p.z - v.pos.z) - Math.hypot(q.x - v.pos.x, q.z - v.pos.z))[0];
-    const rh = hg && room.hangars && room.hangars.find(h => h.team === hg.team && h.idx === hg.idx);
+    const hg = world.hangars && world.hangars.find(h => h.team === v.team && h.hp > 0);
+    const rh = room.hangars && room.hangars[v.team];
     if (!ai.repair && hg && (!rh || rh.hp > 0) && v.hp < v.max * 0.35) {          // badly hurt: back to the repair hangar
       v.autoDest = { x: hg.x, z: hg.z }; const keep = { reload: ai.reload }; v.ai = ai = Object.assign(autoRoute(v), keep, { parkT: 0, repair: hg });
     }
@@ -7688,7 +7620,7 @@ function resumeRoom() {
 }
 function startPlaying(fromStart) {
   const wk = room.seed + ':' + (room.map || 'valley');
-  if (worldSeed !== wk) { BLD = room.bases ? room.bases.map(l => l.map(b => ({ ...b }))) : null; applyMap(room.map); buildWorld(room.seed); worldSeed = wk; }
+  if (worldSeed !== wk) { applyMap(room.map); buildWorld(room.seed); worldSeed = wk; }
   inGame = true;
   showScreen(null);
   $('ui').classList.add('on');
@@ -7714,15 +7646,15 @@ socket.on('vspawn', d => {
 const dmgAcc = new Map();
 // ── repair hangars ──
 function applyHangar(h) {
-  const hg = world && world.hangars && world.hangars.find(q => q.team === h.team && q.idx === (h.idx | 0)); if (!hg) return;
+  const hg = world && world.hangars && world.hangars.find(q => q.team === h.team); if (!hg) return;
   const wasUp = hg.hp > 0;
   hg.hp = h.hp; hg.max = h.max; hg.busy = h.busy; hg.prog = h.prog;
   if (wasUp && hg.hp <= 0) {                 // collapse: roof gone, scorched, smoking
     hg.roof.visible = false;
     hg.g.traverse(o => { if (o.material && o.material.color) { o.material = o.material.clone(); o.material.color.multiplyScalar(0.35); } });
-    for (const b of world.boxes) if (b.hangar === hg.team && b.idx === hg.idx && b.y0 > hg.y + 5) b.y1 = b.y0 = -999;
+    for (const b of world.boxes) if (b.hangar === hg.team && b.y0 > BASE_Y + 5) b.y1 = b.y0 = -999;
     hg.downAt = performance.now();
-    particles.explosion(new THREE.Vector3(hg.x, hg.y + 8, hg.z), 3); audio.at('explosion', new THREE.Vector3(hg.x, hg.y + 8, hg.z), 2, 0.8, 4000);
+    particles.explosion(new THREE.Vector3(hg.x, BASE_Y + 8, hg.z), 3); audio.at('explosion', new THREE.Vector3(hg.x, BASE_Y + 8, hg.z), 2, 0.8, 4000);
   }
 }
 socket.on('hangar', h => applyHangar(h));
@@ -7908,9 +7840,6 @@ function adaptRes(dt) {
 }
 function frame(now) {
   requestAnimationFrame(frame);
-  // menus: the 3D backdrop is only scenery — drawn at ~16 fps, and not at all behind a full-screen panel (shop, friends),
-  // so buttons, scrolling and typing stay smooth
-  if (!inGame && !builder && world) { if (document.querySelector('.pscreen.on')) { last = now; return; } if (now - last < 60) return; }
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (inGame) adaptRes(dt);
   if (apPick) drawApMap();
@@ -7943,8 +7872,6 @@ function frame(now) {
     updateTopBar(); drawMinimap();
     if (mode === 'drive') updateBottom();
     listT -= dt; if (listT <= 0 && mode === 'cmd') { listT = 1; renderCmdList(); }
-  } else if (builder) {
-    builderFrame(dt);
   } else {
     menuAngle += dt * 0.04;
     if (!world) { buildWorld(1); worldSeed = null; }
@@ -8097,265 +8024,3 @@ if (MOBILE) {
     const card = document.querySelector('#menu .card'); if (card) card.appendChild(hint);
   }
 }
-
-// ═══════════ BASE BUILDER ═══════════
-// The player's own side of the map seen from above: buildings he owns are placed, moved, turned and taken off.
-// A spot is good when it is on his side, out of the water, on ground that is not too uneven (the site gets levelled)
-// and clear of the fixed base buildings and of his other buildings. It must be good on the other side of the map
-// too (where the base stands when he plays blue), so a layout always fits.
-var builder = null, builderSide = 0;
-const bSx = () => 1;                                                     // each side's layout is kept in map coordinates
-const B_DY = { runway: 18, b2hangar: 12, repair: 12, stand: 10, helipad: 10, sam: 14, mg: 14 };   // allowed height range of the ground, m
-const B_COL = { ship: 0x3f5f74, tank: 0x6f7d40, jeep: 0xb8933a, l9: 0x3d4a52, moto: 0x6f7d40, harley: 0x222222, drone: 0x4b5a3c, runway: 0x6d7275, stand: 0x8a8f72, b2hangar: 0x9aa3a8, helipad: 0xd9b02a, repair: 0x7fa6c9, sam: 0xa9b86a, mg: 0xc97f5a };
-function bldSiteOk(b, items) {
-  if (!ECON.inSide(builder ? builder.side : 0, b.x, b.z)) return 'за пределами вашей территории';
-  const [hx, hz] = ECON.ext(b.k, b.r);
-  // the cheap checks first
-  if (items.some(o => { if (o === b) return false; const [ox, oz] = ECON.ext(o.k, o.r); return Math.abs(o.x - b.x) < ox + hx + 2 && Math.abs(o.z - b.z) < oz + hz + 2; })) return 'накладывается на другую постройку';
-  const yc = H(b.x, b.z); if (b.k === 'ship' ? yc > -4 : yc < 1.2) return b.k === 'ship' ? 'кораблю нужна глубокая вода' : 'вода';
-  {
-    const x0 = b.x; let lo = 1e9, hi = -1e9;
-    for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) { const y = H(x0 + i / 4 * hx, b.z + k / 4 * hz); lo = Math.min(lo, y); hi = Math.max(hi, y); }
-    if (b.k === 'ship') return hi > -4 ? 'кораблю нужна глубокая вода' : null;
-    if (lo < 1.2) return 'вода';
-    if (hi - lo > (b.mid ? 6 : B_DY[b.k] || 10)) return 'слишком неровно (' + Math.round(hi - lo) + ' м)';
-    if (world.boxes.some(q => Math.abs(q.x - x0) < q.hx + hx + 2 && Math.abs(q.z - b.z) < q.hz + hz + 2 && q.y1 > -1)) return 'мешают здания базы';
-    if (inPad(x0, b.z, Math.max(hx, hz))) return 'город';
-  }
-  const [bx, bz] = ECON.ext(b.k, b.r);
-  if (items.some(o => { if (o === b) return false; const [ox, oz] = ECON.ext(o.k, o.r); return Math.abs(o.x - b.x) < ox + bx + 2 && Math.abs(o.z - b.z) < oz + bz + 2; })) return 'накладывается на другую постройку';
-  return null;
-}
-function openBuilder(map, prof, ui) {
-  const kindOf = it => it.mid ? (prof.machines.find(m => m.id === it.mid) || {}).kind : (prof.buildings.find(b => b.id === it.id) || {}).kind;
-  const side = builderSide, key = map + (side ? '@1' : '');
-  const src = prof.layouts[key] || (side ? ECON.mirror(prof.layouts[map] || []) : []);
-  // buildings only: the game places the machines itself
-  builder = { map, key, prof, ui, side, items: src.filter(it => it.id).map(it => ({ ...it, k: kindOf(it) })).filter(it => it.k), hold: null, sel: null, dirty: false, ghosts: new THREE.Group() };
-  BLD = [[], []]; applyMap(map); buildWorld(4242); worldSeed = null;
-  scene.add(builder.ghosts);
-  cmd.tx = cmd.x = (builder.side ? 1180 : -1180); cmd.tz = cmd.z = 0; cmd.th = cmd.h = 520;
-  for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
-  builderGhosts(); ui.render(builder);
-}
-function closeBuilder() {
-  if (!builder) return;
-  pieClose();
-  scene.remove(builder.ghosts); builder = null;
-  if (inGame) return;                                           // a battle started meanwhile: its world stays
-  BLD = null;
-  if (world) { scene.remove(world.group); world = null; }       // the menu backdrop is rebuilt with the standard plan
-}
-// ── what the player sees: the real buildings and machines (made once per item, then only moved and turned) ──
-const PV = {};
-function pvMats() {
-  if (PV.m) return PV.m;
-  const M = (c, x = {}) => new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: .85, flatShading: true }, x));
-  const rw = (() => { const cv = document.createElement('canvas'); cv.width = 64; cv.height = 512; const g = cv.getContext('2d'); g.fillStyle = '#3c3e3f'; g.fillRect(0, 0, 64, 512);
-    g.fillStyle = '#d8d6cc'; for (let y = 10; y < 512; y += 64) g.fillRect(29, y, 6, 36); g.fillRect(2, 0, 3, 512); g.fillRect(59, 0, 3, 512);
-    const t = new THREE.CanvasTexture(cv); t.wrapT = THREE.RepeatWrapping; t.repeat.set(1, 6); t.colorSpace = THREE.SRGBColorSpace; return t; })();
-  const hp = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 256; const c = cv.getContext('2d');
-    c.fillStyle = '#3a3d3c'; c.beginPath(); c.arc(128, 128, 126, 0, TAU); c.fill(); c.strokeStyle = '#e8b53a'; c.lineWidth = 9; c.beginPath(); c.arc(128, 128, 108, 0, TAU); c.stroke();
-    c.fillStyle = '#f2f0e8'; c.fillRect(82, 66, 22, 124); c.fillRect(152, 66, 22, 124); c.fillRect(82, 117, 92, 22); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; })();
-  return (PV.m = { conc: M(0xa29f96), asph: M(0x5f6264), yel: new THREE.MeshBasicMaterial({ color: 0xd9b02a }), dark: M(0x3a3d3e), olive: M(0x5d6640), sand: M(0xa08f6a),
-    metal: M(0x80878a, { metalness: .4, roughness: .55, side: THREE.DoubleSide }), team: M(TEAM_COL[0]), rw: new THREE.MeshStandardMaterial({ map: rw, roughness: .95 }),
-    hp: new THREE.MeshStandardMaterial({ map: hp, roughness: .9, transparent: true }) });
-}
-function previewBuilding(k) {
-  const m = pvMats(), g = new THREE.Group(), [ex, ez] = ECON.ext(k, 0);
-  const box = (w, h, d, mat, x = 0, y = 0, z = 0) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.set(x, y + h / 2, z); b.castShadow = b.receiveShadow = true; g.add(b); return b; };
-  const flat = (w, d, mat, y) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat); p.rotation.x = -Math.PI / 2; p.position.y = y; p.receiveShadow = true; g.add(p); return p; };
-  if (k === 'runway') { const p = new THREE.Mesh(new THREE.PlaneGeometry((ez - 2) * 2, ex * 2), m.rw); p.rotation.set(-Math.PI / 2, 0, Math.PI / 2); p.position.y = 0.2; g.add(p); }
-  else if (k === 'stand') { flat(28, 32, m.asph, 0.15); flat(0.35, 26, m.yel, 0.2); const b = flat(24, 1.2, m.yel, 0.2); b.position.z = 12; }
-  else if (k === 'helipad') { const d = new THREE.Mesh(new THREE.CircleGeometry(11, 40), m.hp); d.rotation.x = -Math.PI / 2; d.position.y = 0.2; g.add(d); }
-  else if (k === 'b2hangar') { flat(ex * 2 - 4, ez * 2, m.asph, 0.15); const a = new THREE.Mesh(new THREE.CylinderGeometry(21, 21, ez * 2 - 4, 18, 1, true, -Math.PI / 2, Math.PI), m.metal); a.rotation.set(-Math.PI / 2, 0, 0); a.castShadow = true; g.add(a); }
-  else if (k === 'repair') {
-    box(44, 0.3, 34, m.conc); const a = new THREE.Mesh(new THREE.CylinderGeometry(15, 15, 36, 20, 1, true, -Math.PI / 2, Math.PI), m.metal); a.rotation.set(-Math.PI / 2, Math.PI / 2, 0, 'YXZ'); a.position.y = 2.5; a.castShadow = true; g.add(a);
-    for (const sz of [-1, 1]) { box(36, 2.5, 0.8, m.conc, 0, 0, sz * 15); box(36.2, 0.9, 0.1, m.team, 0, 1.4, sz * 15.45); }
-  } else if (k === 'sam') {
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(11, 13, 1.6, 10), m.conc); g.add(p); box(5, 2, 7.5, m.olive, 0, 0.8, 0);
-    const rack = new THREE.Group(); rack.position.set(0, 3, 0); rack.rotation.x = -0.7; g.add(rack);
-    for (let q = 0; q < 4; q++) { const tb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 7), m.olive); tb.position.set(q % 2 ? 0.65 : -0.65, (q < 2 ? 0.65 : -0.65) + 1, 1.2); rack.add(tb); }
-    box(0.6, 7, 0.6, m.dark, 6, 0, 0); box(5.5, 2, 0.35, m.olive, 6, 6.4, 0);
-  } else if (k === 'mg') {
-    for (let a = 0; a < 9; a++) { const ang = -Math.PI * 0.6 + a / 8 * Math.PI * 1.2; const b = box(1.4, 0.7, 0.7, m.sand, Math.sin(ang) * 2.6, 0, Math.cos(ang) * 2.6); b.rotation.y = ang; }
-    box(0.3, 1, 0.3, m.dark, 0, 0, 0.6); const br = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.4, 8), m.dark); br.rotation.x = Math.PI / 2; br.position.set(0, 1.15, 1.6); g.add(br);
-  }
-  return g;
-}
-function previewMachine(kind) {
-  const c = ECON.CATALOG[kind];
-  try {
-    const vis = buildVis(c.type, 0, 1); vis.skin = c.skin || null;
-    addDetail(c.type, vis, TEAM_COL[0]); if (c.type !== 'tank') compact(vis.g, visRefs(vis)); realism(vis.g);
-    dressVis(c.type, vis, TEAM_COL[0]);
-    if (vis.flame) vis.flame.visible = false; if (vis.core) vis.core.visible = false;
-    return vis.g;
-  } catch (e) { const [hx, hz] = ECON.ext(kind, 0); return new THREE.Mesh(new THREE.BoxGeometry(hx * 2, 2.5, hz * 2), new THREE.MeshStandardMaterial({ color: B_COL[kind] })); }
-}
-// each item: its model, plus a footprint on the ground (white = selected, red = a bad spot)
-function builderGhosts() {
-  const G = builder.ghosts, list = builder.hold ? [...builder.items, builder.hold] : builder.items;
-  for (const it of list) {
-    if (!it.obj || it.objK !== it.k) { it.obj = it.mid ? previewMachine(it.k) : previewBuilding(it.k); it.objK = it.k; it.obj.traverse(o => { o.castShadow = true; }); G.add(it.obj); }
-    if (!it.foot) { it.foot = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false })); it.foot.rotation.x = -Math.PI / 2; G.add(it.foot); }
-    const sx = bSx(), wx = it.x * sx, yaw = sx * it.r * Math.PI / 2;
-    const [hx, hz] = ECON.ext(it.k, it.r), y = it.k === 'ship' ? 0 : Math.max(H(wx, it.z), 0);
-    const ship = it.k === 'ship', machine = !!it.mid;
-    it.obj.position.set(wx, ship ? 0 : y + (machine ? (ECON.CATALOG[it.k].type === 'tank' ? 0 : 0.35) : 0.05), it.z);
-    it.obj.rotation.set(0, yaw, 0);
-    const sel = it === builder.sel || it === builder.hold;
-    it.foot.visible = sel || !!it.bad;
-    it.foot.scale.set(hx * 2 + 2, hz * 2 + 2, 1); it.foot.position.set(wx, (ship ? 0 : y) + 0.4, it.z);
-    it.foot.material.color.setHex(it.bad ? 0xff3a2a : 0xffffff); it.foot.material.opacity = it.bad ? 0.45 : 0.22;
-    it.obj.traverse(o => { if (o.isMesh && o.material) { o.material.transparent = it === builder.hold; o.material.opacity = it === builder.hold ? 0.75 : 1; } });
-  }
-  // the aircraft the player owns, parked on their spots in order (the ones without a spot are listed in the panel)
-  const own = k => builder.prof.machines.filter(m => m.kind === k).length;
-  const hasRunway = list.some(i => i.k === 'runway');
-  for (const [spot, kind] of [['stand', 'jet'], ['helipad', 'heli'], ['b2hangar', 'b2']]) {
-    const n = kind === 'heli' || hasRunway ? own(kind) : 0;
-    list.filter(i => i.k === spot).forEach((it, i) => {
-      if (i < n) {
-        if (!it.air) { it.air = previewMachine(kind); G.add(it.air); }
-        if (!G.children.includes(it.air)) G.add(it.air);
-        const sx = bSx(), wx = it.x * sx;
-        it.air.position.set(wx, Math.max(H(wx, it.z), 0) + 1.95, it.z); it.air.rotation.set(0, sx * it.r * Math.PI / 2, 0);
-      } else if (it.air) { G.remove(it.air); it.air = null; }
-    });
-  }
-  for (const o of [...G.children]) if (!list.some(it => it.obj === o || it.foot === o || it.air === o)) G.remove(o);
-}
-function builderFrame(dt) {
-  const s = cmd.h * 1.1 * dt;
-  if (keys.KeyW || keys.ArrowUp) cmd.tz -= s;
-  if (keys.KeyS || keys.ArrowDown) cmd.tz += s;
-  if (keys.KeyA || keys.ArrowLeft) cmd.tx -= s;
-  if (keys.KeyD || keys.ArrowRight) cmd.tx += s;
-  cmd.tx = builder.side ? Math.max(300, Math.min(MAP_X, cmd.tx)) : Math.max(-MAP_X, Math.min(-300, cmd.tx)); cmd.tz = Math.max(-MAP_Z, Math.min(MAP_Z, cmd.tz));
-  const k = 1 - Math.exp(-dt * 6);
-  cmd.x += (cmd.tx - cmd.x) * k; cmd.z += (cmd.tz - cmd.z) * k; cmd.h += (cmd.th - cmd.h) * k;
-  const gy = Math.max(0, H(cmd.x, cmd.z));
-  camera.fov = 50; camera.updateProjectionMatrix();
-  camera.position.set(cmd.x, gy + cmd.h, cmd.z + cmd.h * 0.3); camera.lookAt(cmd.x, gy, cmd.z);
-  setShadowSize(Math.min(900, cmd.h)); placeSun(cmd.x, gy, cmd.z);
-  updateGrass(); updateTrees();
-}
-const snap = v => Math.round(v / (builder && builder.hold && builder.hold.mid && builder.hold.k !== 'ship' ? 1 : 5)) * (builder && builder.hold && builder.hold.mid && builder.hold.k !== 'ship' ? 1 : 5);
-function builderMove(e) {
-  mouseX = e.clientX; mouseY = e.clientY;
-  if (cmdDrag) { const k = cmd.h / innerHeight * 1.2; cmd.tx -= (e.clientX - cmdDrag.x) * k; cmd.tz -= (e.clientY - cmdDrag.y) * k; cmdDrag = { x: e.clientX, y: e.clientY }; return; }
-  const it = builder.hold; if (!it) return;
-  const g = groundUnderMouse(); if (!g) return;
-  const nx = snap(g.x * bSx()), nz = snap(g.z); if (nx === it.x && nz === it.z) return;
-  it.x = nx; it.z = nz; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder);
-}
-function builderDown(e) {
-  if (e.button === 2) { cmdDrag = { x: e.clientX, y: e.clientY }; return; }
-  if (e.button !== 0) return;
-  pieClose();
-  const g = groundUnderMouse(); if (!g) return;
-  if (builder.hold) {                                   // put it down
-    const it = builder.hold;
-    if (it.bad) { builder.ui.say('Здесь нельзя: ' + it.bad); return; }
-    delete it.from; builder.items.push(it); builder.hold = null; builder.sel = it; builder.dirty = true;
-  } else {                                              // an item under the cursor: the round menu
-    const gx = g.x * bSx(), hit = builder.items.find(it => { const [hx, hz] = ECON.ext(it.k, it.r); return Math.abs(gx - it.x) < hx + 1 && Math.abs(g.z - it.z) < hz + 1; });
-    builder.sel = hit || null;
-    if (hit) pieOpen(e.clientX, e.clientY, hit);
-  }
-  for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
-  builderGhosts(); builder.ui.render(builder);
-}
-// the round menu (as in Blender's pie menus): move, turn left / right 90°, turn 180°, remove
-const pie = document.createElement('div'); pie.id = 'pie';
-pie.innerHTML = `<style>
-  #pie{position:fixed;z-index:40;width:0;height:0;display:none}#pie.on{display:block}
-  #pie .ring{position:absolute;left:-92px;top:-92px;width:184px;height:184px;border-radius:50%;border:2px solid rgba(255,255,255,.14);background:radial-gradient(circle,rgba(0,0,0,.28) 0 30%,rgba(0,0,0,0) 31%)}
-  #pie button{position:absolute;transform:translate(-50%,-50%);min-width:82px;padding:9px 10px;border-radius:20px;border:1px solid rgba(255,255,255,.16);background:rgba(22,25,27,.94);color:#e6e3da;font:700 11px Unbounded;cursor:pointer;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.4);transition:transform .08s,background .12s}
-  #pie button:hover{background:#e3a53c;color:#1a1a16;transform:translate(-50%,-50%) scale(1.07)}
-  #pie button.del:hover{background:#e0503f;color:#fff}
-  #pie .t{position:absolute;transform:translate(-50%,-50%);top:-132px;left:0;font:800 10px Unbounded;color:#e3a53c;text-shadow:0 1px 4px #000;white-space:nowrap;pointer-events:none}
-</style><div class="ring"></div><div class="t" id="pieT"></div>
-<button data-a="move" style="left:0;top:-92px">✥ Переместить</button>
-<button data-a="left" style="left:-104px;top:0">↺ 90°</button>
-<button data-a="right" style="left:104px;top:0">↻ 90°</button>
-<button data-a="flip" style="left:0;top:92px">⟲ 180°</button>
-<button data-a="del" class="del" style="left:82px;top:78px;min-width:0">✕</button>`;
-document.body.appendChild(pie);
-let pieIt = null;
-function pieOpen(x, y, it) {
-  pieIt = it; pie.style.left = x + 'px'; pie.style.top = y + 'px';
-  $('pieT').textContent = ECON.CATALOG[it.k].name; pie.classList.add('on');
-}
-function pieClose() { pie.classList.remove('on'); pieIt = null; }
-pie.addEventListener('mousedown', e => e.stopPropagation());
-pie.querySelectorAll('button').forEach(b => b.onclick = () => {
-  const it = pieIt; if (!it || !builder) return pieClose();
-  const a = b.dataset.a;
-  delete it.auto;
-  if (a === 'move') { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; builder.sel = it; }
-  else if (a === 'del') { builder.items = builder.items.filter(o => o !== it); builder.sel = null; if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); }
-  else it.r = (it.r + (a === 'flip' ? 2 : a === 'left' ? 1 : 3)) & 3;
-  builder.dirty = true;
-  for (const o of builder.items) o.bad = bldSiteOk(o, builder.items);
-  if (builder.hold) builder.hold.bad = bldSiteOk(builder.hold, builder.items);
-  if (it.bad && a !== 'del' && a !== 'move') builder.ui.say('Так не помещается: ' + it.bad);
-  builderGhosts(); builder.ui.render(builder);
-  if (a === 'left' || a === 'right' || a === 'flip') { pieIt = it; return; }                 // keep turning
-  pieClose();
-});
-const builderApi = {
-  take(id, kind, machine) { if (builder.hold) builderApi.cancel(); const g = groundUnderMouse() || { x: cmd.x, z: cmd.z }; builder.hold = { ...(machine ? { mid: id } : { id }), k: kind, x: snap(g.x * bSx()), z: snap(g.z), r: 0 }; builder.hold.bad = bldSiteOk(builder.hold, builder.items); builderGhosts(); builder.ui.render(builder); },
-  rotate() { const it = builder.hold || builder.sel; if (!it) return; if (builder.sel && !builder.hold) { builder.items = builder.items.filter(o => o !== it); builder.hold = it; it.from = { x: it.x, z: it.z, r: it.r }; } it.r = (it.r + 1) & 3; it.bad = bldSiteOk(it, builder.items); builderGhosts(); builder.ui.render(builder); },
-  remove() { const it = builder.hold || builder.sel; if (!it) return; pieClose(); if (it.obj) builder.ghosts.remove(it.obj); if (it.foot) builder.ghosts.remove(it.foot); builder.items = builder.items.filter(o => o !== it); if (builder.hold === it) builder.hold = null; builder.sel = null; builder.dirty = true; builderGhosts(); builder.ui.render(builder); },
-  cancel() { const it = builder.hold; if (!it) return; builder.hold = null; if (it.from) { Object.assign(it, it.from); delete it.from; builder.items.push(it); it.bad = bldSiteOk(it, builder.items); } builderGhosts(); builder.ui.render(builder); },
-  items: () => builder.items.map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
-  ownItems: () => builder.items.filter(it => !it.auto).map(it => ({ ...(it.mid ? { mid: it.mid } : { id: it.id }), x: it.x, z: it.z, r: it.r })),
-  // «Расставить случайно»: every machine somewhere on the player's side of the map (ships on the water); buildings
-  // not placed yet go down too — aircraft spots (stands, helipads, B-2 hangars) close to the runway
-  randomize() {
-    pieClose(); if (builder.hold) builderApi.cancel();
-    const T = ECON.TERRITORY, rnd = (a, b) => a + Math.random() * (b - a);
-    const rw = builder.items.find(i => i.k === 'runway');
-    const placedB = new Set(builder.items.filter(i => i.id).map(i => i.id));
-    const freeB = builder.prof.buildings.filter(b => !placedB.has(b.id)).sort((a, b) => (a.kind === 'runway' ? -1 : 0) - (b.kind === 'runway' ? -1 : 0));
-    let missed = 0;
-    const put = (it, near) => {
-      for (let t = 0; t < 500; t++) {
-        const [hx, hz] = near ? ECON.ext(near.k, near.r) : [0, 0];
-        it.r = Math.floor(Math.random() * 4);
-        if (near) { it.x = snap(rnd(near.x - hx - 70, near.x + hx + 70)); it.z = snap(rnd(near.z - hz - 110, near.z + hz + 110)); }
-        else { it.x = Math.round(rnd(T.x0 + 25, T.x1 - 25)) * (builder.side ? -1 : 1); it.z = Math.round(rnd(T.z0 + 25, T.z1 - 25)); }
-        if (!bldSiteOk(it, builder.items)) { builder.items.push(it); return true; }
-      }
-      missed++; return false;
-    };
-    for (const b of freeB) {
-      const it = { id: b.id, k: b.kind, x: 0, z: 0, r: 0 }, air = ['stand', 'helipad', 'b2hangar'].includes(b.kind);
-      put(it, air ? (builder.items.find(i => i.k === 'runway') || rw) : null);
-    }
-    for (const it of builder.items) it.bad = bldSiteOk(it, builder.items);
-    builder.dirty = true; builderGhosts(); builder.ui.render(builder);
-    return missed;
-  },
-  side(s) { builderSide = s ? 1 : 0; },
-  key: () => builder ? builder.key : null,
-  open: openBuilder, close: closeBuilder, active: () => !!builder, hasBad: () => !!builder && (builder.items.some(i => i.bad) || !!builder.hold),
-};
-canvas.addEventListener('mousedown', e => { if (builder) { e.stopImmediatePropagation(); builderDown(e); } }, true);
-addEventListener('mousemove', e => { if (builder) { e.stopImmediatePropagation(); builderMove(e); } }, true);
-addEventListener('wheel', e => { if (builder && e.target === canvas) { e.stopImmediatePropagation(); cmd.th = Math.max(150, Math.min(560, cmd.th * (e.deltaY > 0 ? 1.15 : 0.87))); } }, true);
-addEventListener('keydown', e => {
-  if (!builder || e.target.tagName === 'INPUT') return;
-  if (e.code === 'KeyR') builderApi.rotate();
-  if (e.code === 'Delete' || e.code === 'Backspace') builderApi.remove();
-  if (e.code === 'Escape') { pieClose(); builderApi.cancel(); }
-}, true);
-
-// ═══════════ ACCOUNT, SHOP, FRIENDS, LOBBY ARMY ═══════════
-initAccount({
-  socket, $, esc, MAP_LIST, ASSET_V, showScreen, audio, builder: builderApi,
-  me: () => me(), room: () => room, myId: () => myId,
-  joined(r) { myId = r.id; keepToken({ code: r.code, token: r.token }); history.replaceState(null, '', '?code=' + r.code); if (r.state === 'playing') { resumeAfterLoad = true; } else showScreen('lobby'); },
-});
