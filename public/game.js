@@ -1177,10 +1177,11 @@ function buildWorld(seed) {
   const crownGeo = new THREE.ConeGeometry(2.8, 9, 6); crownGeo.translate(0, 7, 0);
   const trunkGeo = new THREE.CylinderGeometry(.35, .5, 3.4, 5); trunkGeo.translate(0, 1.7, 0);
   const trees = [];
-  const clusters = ICEMAP ? Array.from({ length: 95 }, () => [(rand() * 2 - 1) * (MAP_X - 150), (rand() * 2 - 1) * (MAP_Z - 80)]) : Array.from({ length: 70 }, () => [(rand() * 2 - 1) * (MAP_X - 200), (rand() * 2 - 1) * 700 - 250]);
-  for (let i = 0; i < (MARSMAP ? 0 : 80000) && trees.length < 8400; i++) {     // nothing grows on Mars
-    const cl = clusters[i % clusters.length];
-    const x = cl[0] + (rand() - .5) * 220, z = cl[1] + (rand() - .5) * 220, y = H(x, z);
+  // twice as many forests, spread over the whole map, plus one tree in four standing on its own between them
+  const clusters = Array.from({ length: ICEMAP ? 190 : 140 }, () => [(rand() * 2 - 1) * (MAP_X - 150), (rand() * 2 - 1) * (MAP_Z - 80)]);
+  for (let i = 0; i < (MARSMAP ? 0 : 240000) && trees.length < 16800; i++) {     // nothing grows on Mars
+    const cl = clusters[i % clusters.length], lone = i % 4 === 3;
+    const x = lone ? (rand() * 2 - 1) * (MAP_X - 60) : cl[0] + (rand() - .5) * 320, z = lone ? (rand() * 2 - 1) * (MAP_Z - 60) : cl[1] + (rand() - .5) * 320, y = H(x, z);
     if (y < 3 || y > (ICEMAP ? 240 : 160)) continue;
     if (ICEMAP && (Math.abs(H(x + 6, z) - y) > 5 || Math.abs(H(x, z + 6) - y) > 5 || nearIceRoad(x, z, 12))) continue;
     if (BASES.some(b => Math.hypot(x - b.x, z - b.z) < BASE_R + 90)) continue;
