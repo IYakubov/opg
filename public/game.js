@@ -3083,6 +3083,21 @@ DRESS.uav = function (v, col) {
   hideProc(g, []);
   g.add(holder); g.updateMatrixWorld(true); v.mats = ownMats(holder, col, 0.04);
   // landing gear: the wheels and legs under the fuselage, folded away in the air (the tail fins stay)
+  // the pusher propeller at the very tail: cut out and hung on its own hub so it can turn
+  const zMin = new THREE.Box3().setFromObject(holder).min.z;
+  const body0 = []; holder.traverse(o => { if (o.isMesh) body0.push(o); });
+  const propParts = [];
+  for (const m of body0) { const parts = splitMesh(m, p => p.z < zMin + 0.7 ? 'prop' : 'body'); if (parts.prop) propParts.push(parts.prop); }
+  if (propParts.length) {
+    const pb = new THREE.Box3(); for (const p of propParts) pb.expandByObject(p);
+    const hub = new THREE.Group(); hub.position.set((pb.min.x + pb.max.x) / 2, (pb.min.y + pb.max.y) / 2, (pb.min.z + pb.max.z) / 2); g.add(hub); g.updateMatrixWorld(true);
+    for (const p of propParts) hub.attach(p);
+    // a faint blur disc, seen when it turns fast
+    const R = Math.max(pb.max.x - pb.min.x, pb.max.y - pb.min.y) / 2;
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(R, 28), new THREE.MeshBasicMaterial({ color: 0xc9cbc8, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    disc.position.copy(hub.position); g.add(disc);
+    v.prop = hub; v.propDisc = disc;
+  }
   const body = []; holder.traverse(o => { if (o.isMesh) body.push(o); });
   const gearParts = [];
   for (const m of body) { const parts = splitMesh(m, p => p.y < -1.2 && p.z > -2.2 ? 'gear' : 'body'); if (parts.gear) gearParts.push(parts.gear); }
@@ -4420,6 +4435,12 @@ function updateRemote(v, dt, now) {
 const _q = new THREE.Quaternion();
 function updateVis(v, dt) {
   const g = v.vis.g;
+  if (v.vis.prop) {                                          // the UAV's propeller: spins up when it moves or flies
+    const vis = v.vis, on = v.air || Math.abs(v.speed || 0) > 0.5 || (v.order && v.order.phase && v.order.phase !== 'done');
+    vis.rpm = (vis.rpm || 0) + ((on ? 1 : 0) - (vis.rpm || 0)) * Math.min(1, dt * (on ? 0.9 : 0.4));
+    vis.prop.rotation.z += dt * 38 * vis.rpm;
+    vis.propDisc.material.opacity = Math.max(0, vis.rpm - 0.4) * 0.28;
+  }
   g.position.copy(v.pos);
   if (v.type === 'ship') g.position.y = Math.sin(performance.now() / 900 + v.n) * 0.25;
   g.rotation.set(-v.p, v.type === 'soldier' && !v.dead ? v.aimYaw : v.h, v.r);
@@ -7721,11 +7742,11 @@ function drawHud(now, dt) {
     if (pg) { c.strokeStyle = '#f3f1e8'; c.lineWidth = 2; c.beginPath(); c.moveTo(pg[0] - 14, pg[1]); c.lineTo(pg[0] - 5, pg[1]); c.moveTo(pg[0] + 5, pg[1]); c.lineTo(pg[0] + 14, pg[1]); c.moveTo(pg[0], pg[1] - 14); c.lineTo(pg[0], pg[1] - 5); c.moveTo(pg[0], pg[1] + 5); c.lineTo(pg[0], pg[1] + 14); c.stroke(); }
     // rocket impact preview (where the nose line meets the ground)
     _o3[0] = v.pos.x; _o3[1] = v.pos.y; _o3[2] = v.pos.z; const fd = fwd(v.h, v.p, _v2); _d3[0] = fd.x; _d3[1] = fd.y; _d3[2] = fd.z;
-    const gh = v.air ? castRay(_o3, _d3, 1500, myVid, { step: 8 }) : null;
+    const gh = v.air && !isUav(v) ? castRay(_o3, _d3, 1500, myVid, { step: 8 }) : null;
     if (gh && !lockVid) { const pr = project(_v1.set(_o3[0] + fd.x * gh.t, _o3[1] + fd.y * gh.t, _o3[2] + fd.z * gh.t)); if (pr) { c.strokeStyle = '#ffb03a'; c.lineWidth = 2; c.beginPath(); c.rect(pr[0] - 7, pr[1] - 7, 14, 14); c.stroke(); } }
     drawLock(c, v);
     // bomb sight
-    if (v.air && v.bombs > 0) {
+    if (v.air && v.bombs > 0 && !isUav(v)) {
       const pb = project(bombImpact(v, _v3));
       if (pb) { c.strokeStyle = '#9bff7a'; c.lineWidth = 2; c.beginPath(); c.arc(pb[0], pb[1], 12, 0, TAU); c.moveTo(pb[0] - 18, pb[1]); c.lineTo(pb[0] + 18, pb[1]); c.moveTo(pb[0], pb[1] - 18); c.lineTo(pb[0], pb[1] + 18); c.stroke(); c.fillStyle = '#9bff7a'; c.font = '800 9px Unbounded'; c.textAlign = 'center'; c.fillText(isB2(v) ? 'СЕРИЯ ×' + Math.min(B2.STICK, v.bombs) + ' · ' + v.bombs : 'БОМБА', pb[0], pb[1] + 30); }
     }
@@ -8372,7 +8393,7 @@ if (MOBILE) {
   const BTN = [
     ['fire', v => T(v) === 'tank' ? 'ОГОНЬ' : T(v) === 'ship' ? 'ЗАЛП' : T(v) === 'icbm' ? 'ПУСК' : T(v) === 'drone' ? 'ВЗРЫВ' : T(v) === 'plane' ? 'ПУШКА' : 'ОГОНЬ', 'big', v => !!v, () => { mouseFire = true; }, () => { mouseFire = false; }, true],
     ['alt', v => T(v) === 'tank' ? (sniper ? 'ОБЗОР' : 'ПРИЦЕЛ') : heli(v) ? 'HELL-FIRE' : 'РАКЕТЫ', 'b2', v => T(v) === 'plane' && v.skin !== 'b2' || T(v) === 'ship' || T(v) === 'tank', () => { const v = myVehicle(); if (v && v.type === 'tank') sniper = !sniper; else mouseAlt = true; }, () => { mouseAlt = false; }, true],
-    ['bomb', v => heli(v) ? 'HYDRA' : 'БОМБА', 'b3', v => T(v) === 'plane', () => vkey('Space', true), () => vkey('Space', false), true],
+    ['bomb', v => heli(v) ? 'HYDRA' : 'БОМБА', 'b3', v => T(v) === 'plane' && !isUav(v), () => vkey('Space', true), () => vkey('Space', false), true],
     ['flare', () => 'ЛОВУШ-КИ', 'b4', v => T(v) === 'plane' && v.air, () => vkey('KeyF', true), () => vkey('KeyF', false)],
     ['up', () => '▲', 'b5', v => heli(v), () => vkey('KeyE', true), () => vkey('KeyE', false)],
     ['down', () => '▼', 'b6', v => heli(v), () => vkey('KeyR', true), () => vkey('KeyR', false)],
