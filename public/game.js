@@ -5118,6 +5118,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyM') audio.toggle();
   if (e.code === 'KeyV') { toggleUavView(); return; }
   if (e.code === 'Escape' && uavCam) { toggleUavView(); return; }
+  if (e.code === 'KeyT' && uavCam) { uavTKey = { had: !!(uavTrack && uavTrack.uav === uavCam.vid), clicked: false }; return; }
   if (e.code === 'KeyN' && uavCam) { uavNeg = !uavNeg; document.body.classList.toggle('neg', uavNeg); audio.tone(520, 0.04, 0.04); return; }
   if (e.code === 'Enter') { e.preventDefault(); openChat(); }
   if (e.code === 'KeyG' && mode === 'cmd') setStrat(!stratOn);
@@ -5145,13 +5146,14 @@ addEventListener('keydown', e => {
     if ((e.code === 'Space' || e.code === 'KeyB') && v.type === 'plane') { e.preventDefault(); if (!isHeli(v)) dropBomb(); }
   }
 });
-addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'Tab') $('board').classList.remove('on'); if (e.code === 'KeyQ') mouseAlt = false; });
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyT' && uavTKey) { if (uavTKey.had && !uavTKey.clicked) { uavTrack = null; audio.tone(440, 0.05, 0.04); } uavTKey = null; } if (e.code === 'Tab') $('board').classList.remove('on'); if (e.code === 'KeyQ') mouseAlt = false; });
 function openChat() { chatOpen = true; const c = $('chatin'); c.style.display = 'block'; c.value = ''; quietUnlock = true; document.exitPointerLock && document.exitPointerLock(); setTimeout(() => c.focus(), 0); }
 function closeChat() { chatOpen = false; const c = $('chatin'); c.style.display = 'none'; c.blur(); if (mode === 'drive') lockPointer(); }
 function lockPointer() { if (MOBILE) { locked = inGame; return; } if (inGame && canvas.requestPointerLock) { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (e) {} } }
 canvas.addEventListener('mousedown', e => {
   if (!inGame) return;
   audio.unlock();
+  if (uavCam && e.button === 0 && uavTKey) { const r = canvas.getBoundingClientRect(), lk = document.pointerLockElement === canvas; if (uavPick(lk ? 0.5 : (e.clientX - r.left) / r.width, lk ? 0.5 : (e.clientY - r.top) / r.height)) uavTKey.clicked = true; return; }
   if (uavCam) { if (e.button === 2) uavCam.drag = true; if (mode === 'cmd' || e.button === 2) return; }
   if (mode === 'cmd') return cmdMouseDown(e);
   if (!locked) { lockPointer(); return; }
@@ -7596,9 +7598,17 @@ function updateUavCam(dt) {
   const alt = u.pos.y - Math.max(0, H(u.pos.x, u.pos.z)), k = Math.min(1, Math.max(0, (alt - 2) / 220));
   if (!uavCam.drag) { const f = Math.exp(-4 * dt); uavCam.ox *= f; uavCam.oy *= f; }
   const piloting = u.driver === myId && u.vid === myVid;
+  let tr = uavTrack && uavTrack.uav === u.vid ? vehicles.get(uavTrack.vid) : null;
+  if (uavTrack && uavTrack.uav === u.vid && (!tr || !tr.alive || tr.dead)) { uavTrack = null; tr = null; }
   // flying it yourself: the camera looks where your mouse steers; on autopilot: the slow sweep. Right mouse adds a look-around
-  const yaw = (piloting ? camYaw : u.h + Math.sin(uavCam.t * 0.09) * 0.55 * k) + uavCam.ox;
-  const pitch = Math.max(-1.45, Math.min(0.35, (piloting ? Math.max(-1.2, Math.min(0.25, camPitch)) : -0.1 + (-0.85 + Math.sin(uavCam.t * 0.05 + 1) * 0.12) * k) + uavCam.oy));
+  let yaw, pitch;
+  if (tr) {                                                       // locked on: the gimbal keeps it in the middle
+    const dx = tr.pos.x - u.pos.x, dz = tr.pos.z - u.pos.z, dy = tr.pos.y + 1 - (u.pos.y - 2);
+    yaw = Math.atan2(dx, dz) + uavCam.ox; pitch = Math.max(-1.55, Math.min(0.35, Math.atan2(dy, Math.hypot(dx, dz)) + uavCam.oy));
+  } else {
+    yaw = (piloting ? camYaw : u.h + Math.sin(uavCam.t * 0.09) * 0.55 * k) + uavCam.ox;
+    pitch = Math.max(-1.45, Math.min(0.35, (piloting ? Math.max(-1.2, Math.min(0.25, camPitch)) : -0.1 + (-0.85 + Math.sin(uavCam.t * 0.05 + 1) * 0.12) * k) + uavCam.oy));
+  }
   u.vis.g.visible = false;                                         // the sensor doesn't see its own airframe
   camera.position.copy(u.pos).addScaledVector(fwd(u.h, 0, _v1), 1.5 * (1 - k)); camera.position.y -= 0.9 + 1.3 * k;
   const dir = fwd(yaw, pitch, _v2);
@@ -7611,8 +7621,37 @@ function updateUavCam(dt) {
   uavHot(true);
 }
 // the camera's on-screen display: thin grey lines and numbers, like a real drone feed
+const uavBoxes = [];                                              // last frame's boxes in the feed (screen fractions), for T + click
+let uavTrack = null, uavTKey = null;                              // uavTrack: { uav, vid } — the camera follows that machine
+function uavRad(o) {
+  if (o.vis.rad == null) { const b = new THREE.Box3().setFromObject(o.vis.g); o.vis.rad = b.isEmpty() ? 3 : Math.max(1, b.getSize(_v1).length() / 2 * 0.8); }
+  return o.vis.rad;
+}
+function drawUavBoxes(c, w, h, u) {
+  uavBoxes.length = 0;
+  const team = myTeam(), right = _v2.setFromMatrixColumn(camera.matrixWorld, 0), up = _v3.setFromMatrixColumn(camera.matrixWorld, 1);
+  c.save(); c.lineWidth = 1;
+  for (const o of vehicles.values()) {
+    if (o === u || !o.alive || o.dead || !o.vis.g.visible || (o.team !== team && !o.seen)) continue;
+    const p = _v4.copy(o.pos).project(camera); if (p.z > 1 || p.z < -1 || Math.abs(p.x) > 1.2 || Math.abs(p.y) > 1.2) continue;
+    const r = uavRad(o), q = _v5.copy(o.pos).addScaledVector(right, r).addScaledVector(up, r).project(camera);
+    const x = (p.x + 1) / 2 * w, y = (1 - p.y) / 2 * h, hx = Math.max(4, Math.abs(q.x - p.x) / 2 * w), hy = Math.max(4, Math.abs(q.y - p.y) / 2 * h);
+    c.strokeStyle = o.team === team ? 'rgba(70,230,110,.95)' : 'rgba(255,55,55,.95)';
+    c.strokeRect(Math.round(x - hx) + 0.5, Math.round(y - hy) + 0.5, Math.round(hx * 2), Math.round(hy * 2));
+    if (o.team !== team) uavBoxes.push({ vid: o.vid, x: x / w, y: y / h, hx: (hx + 6) / w, hy: (hy + 6) / h });
+  }
+  c.restore();
+}
+// T held + click on an enemy box: the camera locks on it; T tapped again (without a click): it lets go
+function uavPick(fx, fy) {
+  let best = null, bd = 0.06;
+  for (const b of uavBoxes) { const inside = Math.abs(fx - b.x) <= b.hx && Math.abs(fy - b.y) <= b.hy, d = inside ? 0 : Math.hypot(fx - b.x, fy - b.y); if (d < bd) { bd = d; best = b; } }
+  if (!best || !uavCam) return false;
+  uavTrack = { uav: uavCam.vid, vid: best.vid }; audio.tone(990, 0.06, 0.05); return true;
+}
 function drawUavOsd(c, w, h) {
   const u = uavCam && vehicles.get(uavCam.vid); if (!u) return;
+  drawUavBoxes(c, w, h, u);
   c.save(); c.strokeStyle = 'rgba(235,235,235,.85)'; c.fillStyle = 'rgba(235,235,235,.9)'; c.lineWidth = 1.5;
   const cx = w / 2, cy = h / 2, m = 46, L = 34;
   for (const [x, y, sx, sy] of [[m, m, 1, 1], [w - m, m, -1, 1], [m, h - m, 1, -1], [w - m, h - m, -1, -1]]) { c.beginPath(); c.moveTo(x, y + sy * L); c.lineTo(x, y); c.lineTo(x + sx * L, y); c.stroke(); }
@@ -7630,7 +7669,7 @@ function drawUavOsd(c, w, h) {
   c.textAlign = 'center';
   c.fillText('ЦЕЛЬ  X ' + Math.round(uavCam.look.x) + '  Z ' + Math.round(uavCam.look.z) + '   ДАЛЬН ' + Math.round(camera.position.distanceTo(uavCam.look)) + ' М', cx, h - m - 14);
   c.font = '600 11px ui-monospace,Menlo,Consolas,monospace'; c.fillStyle = 'rgba(235,235,235,.6)';
-  c.fillText('V / ESC — ВЫХОД   ·   ПКМ — ОБЗОР   ·   N — ' + (uavNeg ? 'ПОЗИТИВ' : 'НЕГАТИВ') + '   ·   КОЛЕСО — ЗУМ', cx, h - m - 34);
+  c.fillText((uavTrack && uavTrack.uav === u.vid ? 'T — ОТПУСТИТЬ   ·   ' : 'T + КЛИК — СОПРОВОЖДАТЬ   ·   ') + 'V / ESC — ВЫХОД   ·   ПКМ — ОБЗОР   ·   N — ' + (uavNeg ? 'ПОЗИТИВ' : 'НЕГАТИВ') + '   ·   КОЛЕСО — ЗУМ', cx, h - m - 34);
   c.restore();
 }
 
@@ -7910,8 +7949,8 @@ function updateSpotting(dt) {
     e.seen = false;
     if (!e.alive || !e.vis.g.visible) continue;
     for (const m of mine) {
-      const d = m.pos.distanceTo(e.pos);
-      const R = isUav(e) ? (m.type === 'plane' && m.air && !isUav(m) ? 2600 : 0) : isUav(m) ? (m.air ? 950 : 0) : (m.type === 'plane' && m.air) || (e.type === 'plane' && e.air) ? 1100 : e.type === 'ship' ? 900 : 550;
+      const d = isUav(m) && m.air ? Math.hypot(m.pos.x - e.pos.x, m.pos.z - e.pos.z) : m.pos.distanceTo(e.pos);
+      const R = isUav(m) && m.air && !isUav(e) ? 1700 : isUav(e) ? (m.type === 'plane' && m.air && !isUav(m) ? 2600 : 0) : isUav(m) ? (m.air ? 950 : 0) : (m.type === 'plane' && m.air) || (e.type === 'plane' && e.air) ? 1100 : e.type === 'ship' ? 900 : 550;
       if (d < R) { e.seen = true; break; }
     }
   }
