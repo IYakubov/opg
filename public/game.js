@@ -7430,15 +7430,16 @@ function uavOrder(v, mode) {
   renderCmdList();
 }
 // one step of flight towards a point at a height and speed: gentle banked turns, a steady climb or descent
-function uavFlyTo(v, tx, tz, wantY, spd, dt) {
+function uavFlyTo(v, tx, tz, wantY, spd, dt, maxVy = 10) {
   const dh = wrap(Math.atan2(tx - v.pos.x, tz - v.pos.z) - v.h);
   const yawRate = Math.max(-0.3, Math.min(0.3, dh * 0.9));
   v.h = wrap(v.h + yawRate * dt);
   v.r += (Math.max(-0.55, Math.min(0.55, -yawRate * 2)) - v.r) * (1 - Math.exp(-3 * dt));
   v.speed += (spd - v.speed) * Math.min(1, 0.5 * dt);
-  const vy = Math.max(-8, Math.min(10, (wantY - v.pos.y) * 0.3));
+  const vy = Math.max(-8, Math.min(maxVy, (wantY - v.pos.y) * 0.3));
   v.p += (Math.atan2(vy, Math.max(20, v.speed)) - v.p) * Math.min(1, 2 * dt);
   v.pos.addScaledVector(fwd(v.h, v.p, _v1), v.speed * dt);
+  if (v.air) v.pos.y = Math.max(v.pos.y, Math.max(0, H(v.pos.x, v.pos.z)) + 4);
 }
 // on the ground: rolls along at a walking pace towards a point, turning on the spot first
 function uavTaxi(v, tx, tz, spd, dt) {
@@ -7471,7 +7472,7 @@ function uavStep(v, op, dt) {
       const a = Math.atan2((v.pos.z - UAV.Z0) / UAV.RZ, v.pos.x / UAV.RX) + 0.2;
       const tx = Math.cos(a) * UAV.RX, tz = UAV.Z0 + Math.sin(a) * UAV.RZ;
       let top = gy; for (let s = 100; s <= 600; s += 100) top = Math.max(top, H(v.pos.x + Math.sin(v.h) * s, v.pos.z + Math.cos(v.h) * s));
-      uavFlyTo(v, tx, tz, Math.max(UAV.ALT, top + UAV.CLEAR), UAV.CRUISE, dt); op.thr = 0.6;
+      uavFlyTo(v, tx, tz, Math.max(UAV.ALT, top + UAV.CLEAR), UAV.CRUISE, dt, v.pos.y < top + 150 ? 30 : 10); op.thr = 0.6;
       break;
     }
     case 'approach': {
@@ -7524,9 +7525,18 @@ function uavStep(v, op, dt) {
   }
 }
 function updateUavOps(dt) {
+  for (const v of vehicles.values()) {
+    if (!isUav(v) || v.auto !== myId || uavOps.has(v.vid) || !v.alive || v.dead || v.vid === myVid || v.driver) continue;
+    const mode = v.air ? 'patrol' : 'home';                  // mine, but nobody flying it: carry on (in the air) or put it away
+    const op = { uav: true, v, mode, phase: v.air ? 'fly' : 'taxiHome', sendT: 0, reT: 0 };
+    v.order = op; uavOps.set(v.vid, op);
+  }
   for (const [vid, op] of uavOps) {
     const v = op.v;
-    if (!v.alive || v.dead || v.order !== op || v.auto !== myId || v.vid === myVid) { uavOps.delete(vid); if (v.order === op) v.order = null; continue; }
+    if (v.order !== op && v.order == null && v.auto !== null && v.auto !== myId) { uavOps.delete(vid); continue; }
+    if (!v.alive || v.dead || v.vid === myVid || v.driver || (v.auto && v.auto !== myId)) { uavOps.delete(vid); if (v.order === op) v.order = null; continue; }
+    if (v.order !== op) v.order = op;
+    if (v.auto !== myId) { v.auto = myId; op.reT = (op.reT || 0) - dt; if (op.reT <= 0) { op.reT = 1; socket.emit('order', [v.vid]); } }
     uavStep(v, op, dt);
     if (!uavOps.has(vid)) continue;
     v.thr = op.thr || 0; v.f1 = v.air ? 1 : 0; v.f2 = v.thr; v.aimYaw = v.h; v.aimPitch = v.p;
@@ -7578,7 +7588,7 @@ function updateUavCam(dt) {
   // ahead along the nose, and eases into the downward sweep as the UAV gains height
   const alt = u.pos.y - Math.max(0, H(u.pos.x, u.pos.z)), k = Math.min(1, Math.max(0, (alt - 2) / 220));
   const yaw = u.h + Math.sin(uavCam.t * 0.09) * 0.55 * k, pitch = -0.1 + (-0.85 + Math.sin(uavCam.t * 0.05 + 1) * 0.12) * k;
-  camera.position.copy(u.pos).addScaledVector(fwd(u.h, 0, _v1), 7.5 * (1 - k)); camera.position.y -= 0.5 + 1.7 * k;
+  camera.position.copy(u.pos).addScaledVector(fwd(u.h, 0, _v1), 1.5 * (1 - k)); camera.position.y -= 0.9 + 1.3 * k;
   const dir = fwd(yaw, pitch, _v2);
   camera.lookAt(_v3.copy(camera.position).add(dir)); camera.updateMatrixWorld();
   camera.fov = uavCam.fov; camera.updateProjectionMatrix();
@@ -8323,7 +8333,7 @@ function frame(now) {
   waterUniforms.uTime.value = now / 1000;
   updateBaseAlarm(now);
   if (inGame && world) {
-    for (const v of vehicles.values()) { if (isAuto(v)) { if (v.bot) botDrive(v, dt); else if (!v.order) autoDrive(v, dt); } else if (v.vid !== myVid || mySeat === 1) updateRemote(v, dt, now); }
+    for (const v of vehicles.values()) { if (isAuto(v)) { if (v.bot) botDrive(v, dt); else if (!v.order && !isUav(v)) autoDrive(v, dt); } else if (v.vid !== myVid || mySeat === 1) updateRemote(v, dt, now); }
     updateOrders(dt);
     if (mode === 'drive') { const v = myVehicle(); if (v && v.alive) updateAim(v); }
     updateMe(dt, now);
