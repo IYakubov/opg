@@ -7634,6 +7634,15 @@ function drawUavBoxes(c, w, h, u) {
   for (const o of vehicles.values()) {
     if (o === u || !o.alive || o.dead || !o.vis.g.visible || (o.team !== team && !o.seen)) continue;
     const p = _v4.copy(o.pos).project(camera); if (p.z > 1 || p.z < -1 || Math.abs(p.x) > 1.2 || Math.abs(p.y) > 1.2) continue;
+    // only what the camera can really see: a mountain, a building or a hangar in between hides it (checked a few times a second)
+    const now = performance.now();
+    if (!(o.uavLosT > now)) {
+      const tx = o.pos.x, ty = o.pos.y + 1.2, tz = o.pos.z, cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+      const dist = Math.hypot(tx - cx, ty - cy, tz - cz), dd = [(tx - cx) / dist, (ty - cy) / dist, (tz - cz) / dist];
+      const hit = castRay([cx, cy, cz], dd, dist, null, { noVeh: true, noWater: true, step: 4 });
+      o.uavLos = !hit || hit.t > dist - 6; o.uavLosT = now + 200 + Math.random() * 100;
+    }
+    if (!o.uavLos) continue;
     const r = uavRad(o), q = _v5.copy(o.pos).addScaledVector(right, r).addScaledVector(up, r).project(camera);
     const x = (p.x + 1) / 2 * w, y = (1 - p.y) / 2 * h, hx = Math.max(4, Math.abs(q.x - p.x) / 2 * w), hy = Math.max(4, Math.abs(q.y - p.y) / 2 * h);
     c.strokeStyle = o.team === team ? 'rgba(70,230,110,.95)' : 'rgba(255,55,55,.95)';
