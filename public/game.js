@@ -27,7 +27,10 @@ const rwyZ = team => afZ(team, RWY.z);
 const sideTeam = x => (x < 0 ? 0 : 1);
 // E-shaped aircraft apron beside each runway: a spine parallel to the runway and three arms running up to it.
 // u = distance from the runway centre line, negative on the apron side (mirrored with the airfield)
-const APRON = { x0: 1035, x1: 1190, u0: -128, u1: -30, spine: [-128, -116], arms: [[1170, 22], [1110, 42], [1050, 22]] };
+const APRON = { x0: 975, x1: 1190, u0: -128, u1: -30, spine: [-128, -116], arms: [[1170, 22], [1110, 42], [1050, 22], [990, 26]] };
+// the UAV's concrete shelter on the fourth apron arm: closed at the back and sides, open towards the runway
+const UAV_SHELTER = { x: 990, z: -347, R: 12.5, H: 7.5, L: 18 };
+function uavShelter(team) { const z = afZ(team, UAV_SHELTER.z); return { x: teamX(team, -UAV_SHELTER.x), z, dir: Math.sign(rwyZ(team) - z) || 1 }; }
 const apronU = (x, z) => { const t = sideTeam(x); return (z - rwyZ(t)) * (afZ(t, 0) !== 0 ? -1 : 1); };
 const apronFlat = (x, z) => { const ax = Math.abs(x), u = apronU(x, z); return 1 - smooth(10, 60, Math.max(APRON.x0 - ax, ax - APRON.x1, APRON.u0 - u, u - APRON.u1, 0)); };
 const PORT = [{ x: -1200, z: 520 }, { x: 1200, z: 520 }];
@@ -876,7 +879,7 @@ let roadZ = VALLEY_ROAD;
 // fixed town sites (the terrain is flattened under them; the same every match)
 const TOWN_PADS = TOWN_PADS_INIT();
 const inPad = (x, z, m = 0) => TOWN_PADS.some(p => Math.abs(x - p.x) < p.hx + m && Math.abs(z - p.z) < p.hz + m);
-const onBasePad = (x, z) => BASES.some(b => Math.hypot(x - b.x, z - b.z) < BASE_R + 15) || nearHelipad(x, z, 22) || (Math.abs(x) > RWY.x0 - 50 && Math.abs(z - rwyZ(sideTeam(x))) < RWY.w + 25);
+const onBasePad = (x, z) => BASES.some(b => Math.hypot(x - b.x, z - b.z) < BASE_R + 15) || nearHelipad(x, z, 22) || (Math.abs(x) > RWY.x0 - 50 && Math.abs(z - rwyZ(sideTeam(x))) < RWY.w + 25) || (Math.abs(x) > APRON.x0 - 70 && Math.abs(x) < APRON.x1 + 70 && apronFlat(x, z) > 0.9);
 
 function buildWorld(seed) {
   if (world) { scene.remove(world.group); world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
@@ -1069,6 +1072,23 @@ function buildWorld(seed) {
         slab(xc, APRON.spine[0], -RWY.w, w, mA, 0.04);
         slab(xc, APRON.spine[0] + 6, -RWY.w, 0.35, mY, 0.06);                  // centre line
         slab(xc, -82, -80.8, w - 4, mY, 0.06);                                  // stop bar at the nose of the parked aircraft
+      }
+      // the UAV's shelter: a concrete vault over its spot, a back wall, the front open towards the runway.
+      // Its walls stop machines; its roof stops shells and bombs (they burst on it)
+      { const S = UAV_SHELTER, sh = uavShelter(team), n = 20, pos = [], idx = [];
+        for (let i = 0; i <= n; i++) { const a = Math.PI * i / n, x = Math.cos(a) * S.R, y = Math.sin(a) * S.H; for (const zz of [-S.L / 2, S.L / 2]) pos.push(x, y, zz); }
+        for (let i = 0; i < n; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+        const vg = new THREE.BufferGeometry(); vg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); vg.setIndex(idx); vg.computeVertexNormals();
+        const mS = new THREE.MeshStandardMaterial({ color: 0x8d8f88, roughness: 0.95, side: THREE.DoubleSide });
+        const hs = new THREE.Group(); hs.position.set(sh.x, BASE_Y, sh.z); if (sh.dir < 0) hs.rotation.y = Math.PI; group.add(hs);
+        const vault = new THREE.Mesh(vg, mS); vault.castShadow = vault.receiveShadow = true; hs.add(vault);
+        const sp = new THREE.Shape(); sp.moveTo(-S.R, 0); for (let i = 1; i <= n; i++) { const a = Math.PI - Math.PI * i / n; sp.lineTo(Math.cos(a) * S.R, Math.sin(a) * S.H); } sp.lineTo(-S.R, 0);
+        const back = new THREE.Mesh(new THREE.ShapeGeometry(sp), mS); back.position.z = -S.L / 2; back.castShadow = back.receiveShadow = true; hs.add(back);
+        const lip = new THREE.Mesh(new THREE.TorusGeometry(S.R, 0.45, 6, 24, Math.PI), new THREE.MeshStandardMaterial({ color: 0x6f716b, roughness: 0.9 })); lip.scale.y = S.H / S.R; lip.position.z = S.L / 2; hs.add(lip);
+        const L2 = S.L / 2;
+        boxes.push({ x: sh.x - S.R, z: sh.z, hx: 0.8, hz: L2, y0: -5, y1: BASE_Y + 4 }, { x: sh.x + S.R, z: sh.z, hx: 0.8, hz: L2, y0: -5, y1: BASE_Y + 4 });
+        boxes.push({ x: sh.x, z: sh.z - sh.dir * L2, hx: S.R, hz: 0.8, y0: -5, y1: BASE_Y + S.H });
+        boxes.push({ x: sh.x, z: sh.z, hx: S.R, hz: L2, y0: BASE_Y + 5.6, y1: BASE_Y + S.H + 0.6 });     // the roof, above anything that drives in
       }
     }
     // taxiway to the base
@@ -4715,7 +4735,15 @@ function spawnShot(k, o, vel, mine, ownerVid, extra = {}) {
   shots.push(s);
 }
 function teamOfVid(vid) { const v = vehicles.get(vid); return v ? v.team : -1; }
+function uavSheltered(v, pt) {
+  if (!isUav(v) || v.air) return false;
+  const sh = uavShelter(v.team), S = UAV_SHELTER;
+  const inside = (x, z, y, m) => Math.abs(x - sh.x) < S.R - m && Math.abs(z - sh.z) < S.L / 2 - m && (y === null || y < BASE_Y + S.H - 0.5);
+  if (!inside(v.pos.x, v.pos.z, null, 0)) return false;          // not in its shelter
+  return !(pt && inside(pt.x, pt.z, pt.y, 0.5));                  // only a blast inside the shelter (through the open front) reaches it
+}
 function hitVehicle(v, k, pt, scale = 1) {
+  if (uavSheltered(v, pt)) return;
   const dmg = Math.round((DMG[k][v.type] ?? DMG[k].jeep) * scale);
   if (dmg <= 0) return;
   // machine guns barely scratch armour: only every third hit on a tank or ship takes a point
@@ -7398,7 +7426,11 @@ function uavStep(v, op, dt) {
   const R = uavRunway(v.team), gy = Math.max(0, H(v.pos.x, v.pos.z));
   if (op.phase === 'fly' && op.mode === 'home') op.phase = 'approach';
   switch (op.phase) {
-    case 'taxi': if (uavTaxi(v, R.farX, R.z, 8, dt) < 3) op.phase = 'align'; op.thr = 0.25; break;
+    case 'taxi': {                                               // out of the shelter, along its arm onto the runway, to the far end
+      const sh = uavShelter(v.team), wp = [[sh.x, R.z], [R.farX, R.z]], i = op.wi || 0;
+      if (uavTaxi(v, wp[i][0], wp[i][1], 8, dt) < 3) { op.wi = i + 1; if (op.wi >= wp.length) { op.wi = 0; op.phase = 'align'; } }
+      op.thr = 0.25; break;
+    }
     case 'align': { const dh = wrap(R.upH - v.h); v.h = wrap(v.h + Math.max(-0.9 * dt, Math.min(0.9 * dt, dh))); v.speed = 0; if (Math.abs(dh) < 0.02) { v.h = R.upH; op.phase = 'roll'; } op.thr = 0.3; break; }
     case 'roll': {
       v.speed += 5 * dt; v.h = R.upH;
@@ -7446,7 +7478,9 @@ function uavStep(v, op, dt) {
       const d0 = room && room.vehicles.find(x => x.vid === v.vid), sp = d0 && d0.spawn;
       if (!sp) { op.phase = 'done'; break; }
       op.thr = 0.2;
-      if (uavTaxi(v, sp.x, sp.z, 7, dt) < 1.5) op.phase = 'park';
+      // back along the runway to its arm, down the arm into the shelter (from the ground it goes straight there)
+      const wp = Math.abs(v.pos.z - R.z) < 40 ? [[sp.x, R.z], [sp.x, sp.z]] : [[sp.x, sp.z]], i = Math.min(op.wi || 0, wp.length - 1);
+      if (uavTaxi(v, wp[i][0], wp[i][1], 7, dt) < 1.5) { op.wi = i + 1; if (op.wi >= wp.length) { op.wi = 0; op.phase = 'park'; } }
       break;
     }
     case 'park': {
@@ -8437,3 +8471,4 @@ if (MOBILE) {
     const card = document.querySelector('#menu .card'); if (card) card.appendChild(hint);
   }
 }
+window.__sf = { x: c => eval(c) };

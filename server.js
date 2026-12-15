@@ -45,7 +45,7 @@ const LAYOUT = [
   // AH-64D Apache attack helicopters on their own pads, out on the far side of the base from the runway
   ['plane', -1430, 250, Math.PI / 2, 'heli'], ['plane', -1430, 205, Math.PI / 2, 'heli'],
   // the reconnaissance UAV, parked on the apron beside the jets: it flies by itself on orders, high, unseen by ПВО
-  ['plane', -1290, -345, 0, 'uav'],
+  ['plane', -990, -345, 0, 'uav'],                     // on its own apron arm, inside its concrete shelter
   ['ship', -1260, 560, 0.25], ['ship', -1150, 590, 0.25],
   ['drone', -1185, 14, Math.PI / 2], ['drone', -1185, 22, Math.PI / 2],
   ['moto', -1235, 75, Math.PI / 2], ['moto', -1235, 90, Math.PI / 2],
