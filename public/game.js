@@ -7562,7 +7562,8 @@ function toggleUavView(u) {
   }
   u = u || [...vehicles.values()].find(o => isUav(o) && o.team === myTeam() && o.alive && !o.dead && o.air) || [...vehicles.values()].find(o => isUav(o) && o.team === myTeam() && o.alive && !o.dead);
   if (!u) { logMsg('БПЛА нет'); return; }
-  if (!u.air) { logMsg(vName(u) + ' на земле — отдайте приказ «Патруль»'); return; }
+  // on the ground: the camera opens anyway (you watch it roll out and climb); with no order yet, V also sends it up
+  if (!u.air && !(u.order && u.order.uav) && !u.driver) uavOrder(u, 'patrol');
   if (uavCam) toggleUavView();
   uavCam = { vid: u.vid, t: 0, fov: 30, fov0: camera.fov, fogN: scene.fog.near, fogF: scene.fog.far, look: new THREE.Vector3() };
   document.body.classList.add('uavv'); audio.tone(660, 0.05, 0.04);
@@ -7570,11 +7571,14 @@ function toggleUavView(u) {
 addEventListener('wheel', e => { if (!uavCam) return; uavCam.fov = Math.max(8, Math.min(60, uavCam.fov * (e.deltaY > 0 ? 1.12 : 0.89))); e.stopImmediatePropagation(); e.preventDefault(); }, { capture: true, passive: false });
 function updateUavCam(dt) {
   const u = vehicles.get(uavCam.vid);
-  if (!u || !u.alive || u.dead || !u.air) { toggleUavView(); centerMsg('СВЯЗЬ С БПЛА ПОТЕРЯНА', u && u.alive ? 'Он сел' : 'Его сбили', 1800, '#ffb03a'); return; }
+  const parked = u && !u.air && !(u.order && u.order.uav) && !u.driver;
+  if (!u || !u.alive || u.dead || parked) { toggleUavView(); centerMsg('СВЯЗЬ С БПЛА ПОТЕРЯНА', u && u.alive ? 'Он сел' : 'Его сбили', 1800, '#ffb03a'); return; }
   uavCam.t += dt;
-  // the gimbal looks ahead and down, sweeping slowly from side to side
-  const yaw = u.h + Math.sin(uavCam.t * 0.09) * 0.55, pitch = -0.95 + Math.sin(uavCam.t * 0.05 + 1) * 0.12;
-  camera.position.copy(u.pos); camera.position.y -= 2.2;
+  // the gimbal looks ahead and down, sweeping slowly from side to side; low down (rolling out, climbing) it looks
+  // ahead along the nose, and eases into the downward sweep as the UAV gains height
+  const alt = u.pos.y - Math.max(0, H(u.pos.x, u.pos.z)), k = Math.min(1, Math.max(0, (alt - 2) / 220));
+  const yaw = u.h + Math.sin(uavCam.t * 0.09) * 0.55 * k, pitch = -0.1 + (-0.85 + Math.sin(uavCam.t * 0.05 + 1) * 0.12) * k;
+  camera.position.copy(u.pos).addScaledVector(fwd(u.h, 0, _v1), 7.5 * (1 - k)); camera.position.y -= 0.5 + 1.7 * k;
   const dir = fwd(yaw, pitch, _v2);
   camera.lookAt(_v3.copy(camera.position).add(dir)); camera.updateMatrixWorld();
   camera.fov = uavCam.fov; camera.updateProjectionMatrix();
