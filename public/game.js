@@ -1326,7 +1326,7 @@ function buildWorld(seed) {
 
   compact(group, new Set([...world_radars, ...samSites.map(q => q.rad), ...samSites.map(q => q.turn), ...hangarsW.map(q => q.roof), ...decks]));
   scene.add(group);
-  world = { group, boxes, trees, samSites, seed, map: MAP_ID, boxGrid: new Map(), hangars: hangarsW };
+  world = { group, boxes, trees, samSites, seed, map: MAP_ID, boxGrid: new Map(), hangars: hangarsW, clouds: [...decks, cl].filter(Boolean) };
   stormSetup();
   for (const b of boxes) gridAddBox(b);
   world.treeState = plantTrees(group, trees, treeProc);
@@ -5118,6 +5118,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyM') audio.toggle();
   if (e.code === 'KeyV') { toggleUavView(); return; }
   if (e.code === 'Escape' && uavCam) { toggleUavView(); return; }
+  if (e.code === 'KeyN' && uavCam) { uavNeg = !uavNeg; document.body.classList.toggle('neg', uavNeg); audio.tone(520, 0.04, 0.04); return; }
   if (e.code === 'Enter') { e.preventDefault(); openChat(); }
   if (e.code === 'KeyG' && mode === 'cmd') setStrat(!stratOn);
   if (e.code === 'Escape' && mode === 'cmd' && stratSel.size) { stratSel.clear(); renderCmdList(); return; }
@@ -7412,7 +7413,7 @@ function renderCmdList() {
 // (ПВО doesn't see it; an aircraft's radar does, and its rockets can bring it down), or comes back, lands and
 // taxis to its place. Any player of the side can order it, or take it over and fly it by hand. V opens its camera:
 // greyscale, enemy machines glowing white, no names or health bars, the view drifting slowly as it flies.
-const UAV = { TAKEOFF: 36, CRUISE: 52, ALT: 720, CLEAR: 260, RX: 1150, RZ: 520, Z0: -100 };
+const UAV = { TAKEOFF: 36, CRUISE: 52, ALT: 1250, CLEAR: 260, RX: 1150, RZ: 520, Z0: -100 };
 const uavOps = new Map();
 function uavRunway(team) {
   const inward = team ? -1 : 1;                                  // towards the middle of the map
@@ -7472,7 +7473,7 @@ function uavStep(v, op, dt) {
       const a = Math.atan2((v.pos.z - UAV.Z0) / UAV.RZ, v.pos.x / UAV.RX) + 0.2;
       const tx = Math.cos(a) * UAV.RX, tz = UAV.Z0 + Math.sin(a) * UAV.RZ;
       let top = gy; for (let s = 100; s <= 600; s += 100) top = Math.max(top, H(v.pos.x + Math.sin(v.h) * s, v.pos.z + Math.cos(v.h) * s));
-      uavFlyTo(v, tx, tz, Math.max(UAV.ALT, top + UAV.CLEAR), UAV.CRUISE, dt, v.pos.y < top + 150 ? 30 : 10); op.thr = 0.6;
+      uavFlyTo(v, tx, tz, Math.max(UAV.ALT, top + UAV.CLEAR), UAV.CRUISE, dt, v.pos.y < top + 150 ? 30 : 15); op.thr = 0.6;
       break;
     }
     case 'approach': {
@@ -7544,11 +7545,11 @@ function updateUavOps(dt) {
   }
 }
 // ── the camera (V)
-let uavCam = null;
+let uavCam = null, uavNeg = false;          // uavNeg: the negative (black-hot) picture
 const UAV_HOT = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
 const uavHotMeshes = new Set();
 { const st = document.createElement('style');
-  st.textContent = `body.uavv #gl{filter:grayscale(1) contrast(1.35) brightness(1.04)}body.uavv #ui>*:not(#log),body.uavv #mute{visibility:hidden!important}
+  st.textContent = `body.uavv #gl{filter:grayscale(1) contrast(1.35) brightness(1.04)}body.uavv.neg #gl{filter:grayscale(1) invert(1) contrast(1.35) brightness(1.04)}body.uavv #ui>*:not(#log),body.uavv #mute{visibility:hidden!important}
   .vr .ub{display:flex;gap:4px;margin-top:5px}.vr .ub button{font:800 8px Unbounded,system-ui;letter-spacing:.06em;padding:4px 7px;border-radius:5px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#e8eef0;cursor:pointer}
   .vr .ub button:hover{background:rgba(255,255,255,.2)}`;
   document.head.appendChild(st); }
@@ -7566,7 +7567,8 @@ function uavHot(on) {
 }
 function toggleUavView(u) {
   if (uavCam && (!u || u.vid === uavCam.vid)) {
-    const c = uavCam; uavCam = null; uavHot(false); document.body.classList.remove('uavv');
+    const c = uavCam; uavCam = null; uavHot(false); document.body.classList.remove('uavv', 'neg');
+    if (world) for (const o of world.clouds) o.visible = true;
     camera.fov = c.fov0; camera.updateProjectionMatrix(); scene.fog.near = c.fogN; scene.fog.far = c.fogF;
     return;
   }
@@ -7576,7 +7578,7 @@ function toggleUavView(u) {
   if (!u.air && !(u.order && u.order.uav) && !u.driver) uavOrder(u, 'patrol');
   if (uavCam) toggleUavView();
   uavCam = { vid: u.vid, t: 0, fov: 30, fov0: camera.fov, fogN: scene.fog.near, fogF: scene.fog.far, look: new THREE.Vector3() };
-  document.body.classList.add('uavv'); audio.tone(660, 0.05, 0.04);
+  document.body.classList.add('uavv'); document.body.classList.toggle('neg', uavNeg); audio.tone(660, 0.05, 0.04);
 }
 addEventListener('wheel', e => { if (!uavCam) return; uavCam.fov = Math.max(8, Math.min(60, uavCam.fov * (e.deltaY > 0 ? 1.12 : 0.89))); e.stopImmediatePropagation(); e.preventDefault(); }, { capture: true, passive: false });
 function updateUavCam(dt) {
@@ -7584,6 +7586,7 @@ function updateUavCam(dt) {
   const parked = u && !u.air && !(u.order && u.order.uav) && !u.driver;
   if (!u || !u.alive || u.dead || parked) { toggleUavView(); centerMsg('СВЯЗЬ С БПЛА ПОТЕРЯНА', u && u.alive ? 'Он сел' : 'Его сбили', 1800, '#ffb03a'); return; }
   uavCam.t += dt;
+  for (const o of world.clouds) o.visible = false;                // the sensor looks through the cloud
   // the gimbal looks ahead and down, sweeping slowly from side to side; low down (rolling out, climbing) it looks
   // ahead along the nose, and eases into the downward sweep as the UAV gains height
   const alt = u.pos.y - Math.max(0, H(u.pos.x, u.pos.z)), k = Math.min(1, Math.max(0, (alt - 2) / 220));
@@ -7618,7 +7621,7 @@ function drawUavOsd(c, w, h) {
   c.textAlign = 'center';
   c.fillText('ЦЕЛЬ  X ' + Math.round(uavCam.look.x) + '  Z ' + Math.round(uavCam.look.z) + '   ДАЛЬН ' + Math.round(camera.position.distanceTo(uavCam.look)) + ' М', cx, h - m - 14);
   c.font = '600 11px ui-monospace,Menlo,Consolas,monospace'; c.fillStyle = 'rgba(235,235,235,.6)';
-  c.fillText('V / ESC — ВЫХОД   ·   КОЛЕСО — ЗУМ', cx, h - m - 34);
+  c.fillText('V / ESC — ВЫХОД   ·   N — ' + (uavNeg ? 'ПОЗИТИВ' : 'НЕГАТИВ') + '   ·   КОЛЕСО — ЗУМ', cx, h - m - 34);
   c.restore();
 }
 
