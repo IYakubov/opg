@@ -5152,12 +5152,13 @@ function lockPointer() { if (MOBILE) { locked = inGame; return; } if (inGame && 
 canvas.addEventListener('mousedown', e => {
   if (!inGame) return;
   audio.unlock();
+  if (uavCam) { if (e.button === 2) uavCam.drag = true; if (mode === 'cmd' || e.button === 2) return; }
   if (mode === 'cmd') return cmdMouseDown(e);
   if (!locked) { lockPointer(); return; }
   if (e.button === 0) mouseFire = true;
   if (e.button === 2) { const v = myVehicle(); if (v && v.type === 'tank') sniper = !sniper; else mouseAlt = true; }
 });
-addEventListener('mouseup', e => { if (e.button === 0) mouseFire = false; if (e.button === 2) { mouseAlt = false; cmdDrag = null; } });
+addEventListener('mouseup', e => { if (e.button === 0) mouseFire = false; if (e.button === 2) { mouseAlt = false; cmdDrag = null; if (uavCam) uavCam.drag = false; } });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === canvas;
@@ -5167,6 +5168,8 @@ document.addEventListener('pointerlockchange', () => {
   if (locked) showScreen(null);
 });
 addEventListener('mousemove', e => {
+  // the UAV camera: right mouse held turns the camera a little; let go and it swings back
+  if (uavCam && uavCam.drag) { if (Math.abs(e.movementX) < 400 && Math.abs(e.movementY) < 400) { uavCam.ox = Math.max(-0.7, Math.min(0.7, uavCam.ox - e.movementX * 0.0022)); uavCam.oy = Math.max(-0.45, Math.min(0.45, uavCam.oy - e.movementY * 0.0022)); } return; }
   if (mode === 'cmd') return cmdMouseMove(e);
   if (!locked) return;
   const tv0 = myVehicle();
@@ -7568,6 +7571,7 @@ function uavHot(on) {
 function toggleUavView(u) {
   if (uavCam && (!u || u.vid === uavCam.vid)) {
     const c = uavCam; uavCam = null; uavHot(false); document.body.classList.remove('uavv', 'neg');
+    { const o = vehicles.get(c.vid); if (o && o.vis && o.alive) o.vis.g.visible = true; }
     if (world) for (const o of world.clouds) o.visible = true;
     camera.fov = c.fov0; camera.updateProjectionMatrix(); scene.fog.near = c.fogN; scene.fog.far = c.fogF;
     return;
@@ -7577,7 +7581,7 @@ function toggleUavView(u) {
   // on the ground: the camera opens anyway (you watch it roll out and climb); with no order yet, V also sends it up
   if (!u.air && !(u.order && u.order.uav) && !u.driver) uavOrder(u, 'patrol');
   if (uavCam) toggleUavView();
-  uavCam = { vid: u.vid, t: 0, fov: 30, fov0: camera.fov, fogN: scene.fog.near, fogF: scene.fog.far, look: new THREE.Vector3() };
+  uavCam = { vid: u.vid, t: 0, ox: 0, oy: 0, drag: false, fov: 30, fov0: camera.fov, fogN: scene.fog.near, fogF: scene.fog.far, look: new THREE.Vector3() };
   document.body.classList.add('uavv'); document.body.classList.toggle('neg', uavNeg); audio.tone(660, 0.05, 0.04);
 }
 addEventListener('wheel', e => { if (!uavCam) return; uavCam.fov = Math.max(8, Math.min(60, uavCam.fov * (e.deltaY > 0 ? 1.12 : 0.89))); e.stopImmediatePropagation(); e.preventDefault(); }, { capture: true, passive: false });
@@ -7590,7 +7594,12 @@ function updateUavCam(dt) {
   // the gimbal looks ahead and down, sweeping slowly from side to side; low down (rolling out, climbing) it looks
   // ahead along the nose, and eases into the downward sweep as the UAV gains height
   const alt = u.pos.y - Math.max(0, H(u.pos.x, u.pos.z)), k = Math.min(1, Math.max(0, (alt - 2) / 220));
-  const yaw = u.h + Math.sin(uavCam.t * 0.09) * 0.55 * k, pitch = -0.1 + (-0.85 + Math.sin(uavCam.t * 0.05 + 1) * 0.12) * k;
+  if (!uavCam.drag) { const f = Math.exp(-4 * dt); uavCam.ox *= f; uavCam.oy *= f; }
+  const piloting = u.driver === myId && u.vid === myVid;
+  // flying it yourself: the camera looks where your mouse steers; on autopilot: the slow sweep. Right mouse adds a look-around
+  const yaw = (piloting ? camYaw : u.h + Math.sin(uavCam.t * 0.09) * 0.55 * k) + uavCam.ox;
+  const pitch = Math.max(-1.45, Math.min(0.35, (piloting ? Math.max(-1.2, Math.min(0.25, camPitch)) : -0.1 + (-0.85 + Math.sin(uavCam.t * 0.05 + 1) * 0.12) * k) + uavCam.oy));
+  u.vis.g.visible = false;                                         // the sensor doesn't see its own airframe
   camera.position.copy(u.pos).addScaledVector(fwd(u.h, 0, _v1), 1.5 * (1 - k)); camera.position.y -= 0.9 + 1.3 * k;
   const dir = fwd(yaw, pitch, _v2);
   camera.lookAt(_v3.copy(camera.position).add(dir)); camera.updateMatrixWorld();
@@ -7621,7 +7630,7 @@ function drawUavOsd(c, w, h) {
   c.textAlign = 'center';
   c.fillText('ЦЕЛЬ  X ' + Math.round(uavCam.look.x) + '  Z ' + Math.round(uavCam.look.z) + '   ДАЛЬН ' + Math.round(camera.position.distanceTo(uavCam.look)) + ' М', cx, h - m - 14);
   c.font = '600 11px ui-monospace,Menlo,Consolas,monospace'; c.fillStyle = 'rgba(235,235,235,.6)';
-  c.fillText('V / ESC — ВЫХОД   ·   N — ' + (uavNeg ? 'ПОЗИТИВ' : 'НЕГАТИВ') + '   ·   КОЛЕСО — ЗУМ', cx, h - m - 34);
+  c.fillText('V / ESC — ВЫХОД   ·   ПКМ — ОБЗОР   ·   N — ' + (uavNeg ? 'ПОЗИТИВ' : 'НЕГАТИВ') + '   ·   КОЛЕСО — ЗУМ', cx, h - m - 34);
   c.restore();
 }
 
