@@ -7943,14 +7943,14 @@ let spotT = 0;
 function updateSpotting(dt) {
   spotT -= dt; if (spotT > 0) return; spotT = 0.3;
   const team = myTeam();
-  const mine = [...vehicles.values()].filter(v => v.team === team && v.alive && v.vis.g.visible);
+  const mine = [...vehicles.values()].filter(v => v.team === team && v.alive && (v.vis.g.visible || isUav(v)));
   for (const e of vehicles.values()) {
     if (e.team === team) { e.seen = true; continue; }
     e.seen = false;
     if (!e.alive || !e.vis.g.visible) continue;
     for (const m of mine) {
       const d = isUav(m) && m.air ? Math.hypot(m.pos.x - e.pos.x, m.pos.z - e.pos.z) : m.pos.distanceTo(e.pos);
-      const R = isUav(m) && m.air && !isUav(e) ? 1700 : isUav(e) ? (m.type === 'plane' && m.air && !isUav(m) ? 2600 : 0) : isUav(m) ? (m.air ? 950 : 0) : (m.type === 'plane' && m.air) || (e.type === 'plane' && e.air) ? 1100 : e.type === 'ship' ? 900 : 550;
+      const R = isUav(m) && m.air && !isUav(e) ? 2800 : isUav(e) ? (m.type === 'plane' && m.air && !isUav(m) ? 2600 : 0) : isUav(m) ? (m.air ? 950 : 0) : (m.type === 'plane' && m.air) || (e.type === 'plane' && e.air) ? 1100 : e.type === 'ship' ? 900 : 550;
       if (d < R) { e.seen = true; break; }
     }
   }
@@ -8338,7 +8338,7 @@ function updateBaseAlarm(now) {
   if (inGame && world && room && room.state === 'playing' && now >= matchStartAt) {
     const t = myTeam(), B = BASES[t];
     for (const o of vehicles.values()) {
-      if (o.team === t || !o.alive || o.dead) { inMyBase.delete(o.vid); continue; }
+      if (o.team === t || isUav(o) || !o.alive || o.dead) { inMyBase.delete(o.vid); continue; }   // the UAV comes and goes unannounced
       if ((t ? o.pos.x : -o.pos.x) > ASSAULT_X) n++;
       // inside the base itself — driven by a player, or sent there by a commander's order / the L9 autopilot
       const inside = Math.hypot(o.pos.x - B.x, o.pos.z - B.z) < BASE_R + (inMyBase.has(o.vid) ? 60 : 30);
