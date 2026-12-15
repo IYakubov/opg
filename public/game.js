@@ -5123,6 +5123,12 @@ addEventListener('keydown', e => {
   if (e.code === 'Escape' && mode === 'cmd' && stratSel.size) { stratSel.clear(); renderCmdList(); return; }
   if (e.code === 'Escape' && mode === 'cmd') { $('pLobbyBtn').style.display = isHost() ? '' : 'none'; showScreen($('pause').classList.contains('on') ? null : 'pause'); }
   const v = myVehicle();
+  // P from anywhere (on foot, in any machine, commander view): the team's UAV takes off and patrols on its own;
+  // P again while it patrols: it comes home and lands
+  if (e.code === 'KeyP' && !(mode === 'drive' && v && (isUav(v) || (v.skin === 'l9' && !mySeat)))) {
+    const u = [...vehicles.values()].find(q => isUav(q) && q.team === myTeam() && q.alive && !q.dead);
+    if (!u) logMsg('БПЛА нет'); else uavOrder(u, u.order && u.order.uav && u.order.mode === 'patrol' && u.order.phase !== 'done' ? 'home' : 'patrol');
+  }
   if (mode === 'drive' && v && v.alive) {
     if (e.code === 'KeyX') leaveVehicle(true);
     if (e.code === 'KeyP' && v.skin === 'l9' && !mySeat && !apPick) openApMap(v);
