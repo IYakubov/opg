@@ -8887,4 +8887,3 @@ if (MOBILE) {
     const card = document.querySelector('#menu .card'); if (card) card.appendChild(hint);
   }
 }
-window.__sf = { x: c => eval(c) };
